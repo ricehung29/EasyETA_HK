@@ -4,7 +4,7 @@
     "description": "Extension name"
   },
   "appDesc": {
-    "message": "Smart Hong Kong public transport ETA checker with advanced rule programming and notifications",
+    "message": "Real-time Hong Kong bus ETA tracker for KMB, CTB, GMB, and NLB with threshold notifications",
     "description": "Extension description"
   },
   "searchPlaceholder": {

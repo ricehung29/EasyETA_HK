@@ -1,95 +1,184 @@
 // Hong Kong Public Transport API Client
 //   KMB: https://data.etabus.gov.hk/v1/transport/kmb
-//   CTB: https://rt.data.gov.hk/v1/transport/citybus-nwfb
+//   CTB: https://rt.data.gov.hk/v2/transport/citybus
 //   GMB: https://data.etagmb.gov.hk            (root-level routes, NOT under /v1/transport)
+//   NLB: https://rt.data.gov.hk/v2/transport/nlb
 //
 // Everything the UI touches is a "variant":
-//   { _provider, route, dir, service_type, route_id?, region?,
-//     orig_tc, orig_en, dest_tc, dest_en, note_en? }
-// `dir` is opaque to callers: KMB 'O'/'I', CTB 'outbound'/'inbound', GMB route_seq.
+//   { _provider, route, dir, service_type, service_types?, route_id?, region?,
+//     orig_tc, orig_en, dest_tc, dest_en, note_tc?, note_en? }
+// `dir` is opaque to callers: KMB 'O'/'I', CTB 'outbound'/'inbound', GMB route_seq, NLB routeId.
 
 const API = {
     baseUrls: {
         kmb: 'https://data.etabus.gov.hk/v1/transport/kmb',
-        ctb: 'https://rt.data.gov.hk/v1/transport/citybus-nwfb',
-        gmb: 'https://data.etagmb.gov.hk'
+        ctb: 'https://rt.data.gov.hk/v2/transport/citybus',
+        gmb: 'https://data.etagmb.gov.hk',
+        nlb: 'https://rt.data.gov.hk/v2/transport/nlb'
     },
 
-    // In-memory cache for API responses
+    // In-memory cache for live API responses (15s window)
     cache: new Map(),
-    cacheTimeout: 30000,
+    cacheTimeout: 15000,
 
-    // In-memory cache for the big static lists (also persisted in storage)
+    // In-flight deduplication maps
+    _inflight: new Map(),
+    _cachedInflight: new Map(),
+
+    // In-memory cache for static lists (also persisted in storage)
     _memo: new Map(),
     _kmbStopMap: null,
     _ctbStopNames: new Map(),
+    _ctbStopsLoadedPromise: null,
 
-    // Rate limiting: max 10 requests per second
+    // Per-host rate limiting: max 40 requests per second per hostname
     rateLimit: {
-        maxPerSecond: 10,
-        timestamps: [],
+        maxPerSecond: 40,
+        hosts: new Map(),
         queue: [],
-        processing: false
+        timer: null
+    },
+
+    clearEtaCache() {
+        this.cache.clear();
+    },
+
+    prewarm() {
+        return Promise.allSettled([
+            this.loadKmbRoutes(),
+            this.loadCtbRoutes(),
+            this.loadGmbIndex(),
+            this.loadNlbRoutes()
+        ]);
     },
 
     // ---------- transport ----------
 
+    _hostKey(url) {
+        try {
+            return new URL(url).hostname;
+        } catch (_) {
+            return 'default';
+        }
+    },
+
     async rateLimitedFetch(url, options = {}) {
+        if (options.signal?.aborted) {
+            throw new Error('aborted: request cancelled');
+        }
         return new Promise((resolve, reject) => {
             this.rateLimit.queue.push({ url, options, resolve, reject });
-            if (!this.rateLimit.processing) {
-                this.rateLimit.processing = true;
-                this._processQueue();
-            }
+            this._processQueue();
         });
     },
 
     _processQueue() {
-        const now = Date.now();
-        this.rateLimit.timestamps = this.rateLimit.timestamps.filter(t => now - t < 1000);
-
-        while (this.rateLimit.queue.length > 0 && this.rateLimit.timestamps.length < this.rateLimit.maxPerSecond) {
-            const item = this.rateLimit.queue.shift();
-            this.rateLimit.timestamps.push(Date.now());
-            this._executeFetch(item.url, item.options).then(item.resolve).catch(item.reject);
+        if (this.rateLimit.timer) {
+            clearTimeout(this.rateLimit.timer);
+            this.rateLimit.timer = null;
         }
 
-        if (this.rateLimit.queue.length > 0) {
-            setTimeout(() => this._processQueue(), 200);
-        } else {
-            this.rateLimit.processing = false;
+        const now = Date.now();
+        const remaining = [];
+
+        for (const item of this.rateLimit.queue) {
+            if (item.options.signal?.aborted) {
+                item.reject(new Error('aborted: request cancelled'));
+                continue;
+            }
+            const host = this._hostKey(item.url);
+            const recent = (this.rateLimit.hosts.get(host) || []).filter(t => now - t < 1000);
+
+            if (recent.length < this.rateLimit.maxPerSecond) {
+                recent.push(Date.now());
+                this.rateLimit.hosts.set(host, recent);
+                this._executeFetch(item.url, item.options).then(item.resolve).catch(item.reject);
+            } else {
+                this.rateLimit.hosts.set(host, recent);
+                remaining.push(item);
+            }
+        }
+
+        this.rateLimit.queue = remaining;
+        if (remaining.length > 0) {
+            this.rateLimit.timer = setTimeout(() => {
+                this.rateLimit.timer = null;
+                this._processQueue();
+            }, 50);
         }
     },
 
     async _executeFetch(url, options = {}) {
-        const cached = this.cache.get(url);
-        if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
-            return cached.data;
+        const forceRefresh = Boolean(options.forceRefresh);
+        const externalSignal = options.signal || null;
+
+        if (!forceRefresh) {
+            const cached = this.cache.get(url);
+            if (cached && Date.now() - cached.timestamp < this.cacheTimeout) {
+                return cached.data;
+            }
+            if (!externalSignal && this._inflight.has(url)) {
+                return this._inflight.get(url);
+            }
         }
 
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30000);
+        const run = async () => {
+            const controller = new AbortController();
+            let externalAbortHandler = null;
 
-        try {
-            const response = await fetch(url, {
-                ...options,
-                signal: controller.signal,
-                headers: { 'Accept': 'application/json', ...options.headers }
-            });
-
-            clearTimeout(timeoutId);
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}: ${response.statusText || ''}`);
+            if (externalSignal) {
+                if (externalSignal.aborted) {
+                    throw new Error('aborted: request cancelled');
+                }
+                externalAbortHandler = () => controller.abort();
+                externalSignal.addEventListener('abort', externalAbortHandler, { once: true });
             }
 
-            const data = await response.json();
-            this.cache.set(url, { data, timestamp: Date.now() });
-            return data;
-        } catch (error) {
-            clearTimeout(timeoutId);
-            if (error.name === 'AbortError') throw new Error('timeout: request aborted');
-            throw error;
+            const timeoutId = setTimeout(() => controller.abort(), 10000);
+            const fetchOptions = { ...options };
+            delete fetchOptions.forceRefresh;
+            delete fetchOptions.signal;
+
+            try {
+                const response = await fetch(url, {
+                    ...fetchOptions,
+                    signal: controller.signal,
+                    headers: { 'Accept': 'application/json', ...fetchOptions.headers }
+                });
+
+                clearTimeout(timeoutId);
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText || ''}`);
+                }
+
+                const data = await response.json();
+                this.cache.set(url, { data, timestamp: Date.now() });
+                return data;
+            } catch (error) {
+                clearTimeout(timeoutId);
+                if (error.name === 'AbortError') {
+                    throw new Error(externalSignal?.aborted ? 'aborted: request cancelled' : 'timeout: request aborted');
+                }
+                throw error;
+            } finally {
+                if (externalSignal && externalAbortHandler) {
+                    externalSignal.removeEventListener('abort', externalAbortHandler);
+                }
+            }
+        };
+
+        const promise = run();
+        const trackInflight = !forceRefresh && !externalSignal;
+        if (trackInflight) {
+            this._inflight.set(url, promise);
+        }
+        try {
+            return await promise;
+        } finally {
+            if (trackInflight) {
+                this._inflight.delete(url);
+            }
         }
     },
 
@@ -97,28 +186,41 @@ const API = {
         return this.rateLimitedFetch(url, options);
     },
 
-    // Storage-backed cache for reference data (routes/stops change rarely, ~weekly).
+    // Storage-backed cache for reference data (routes/stops change rarely).
     async _cached(key, ttl, loader) {
         if (this._memo.has(key)) return this._memo.get(key);
-        try {
-            const stored = (await chrome.storage.local.get(key))[key];
-            if (stored && stored.data && Date.now() - stored.timestamp < ttl) {
-                this._memo.set(key, stored.data);
-                return stored.data;
-            }
-        } catch (_) { /* no cache available */ }
+        if (this._cachedInflight.has(key)) return this._cachedInflight.get(key);
 
-        const data = await loader();
-        if (data && data.length) {
-            this._memo.set(key, data);
+        const task = (async () => {
             try {
-                await chrome.storage.local.set({ [key]: { data, timestamp: Date.now() } });
-            } catch (_) { /* storage full */ }
+                const stored = (await chrome.storage.local.get(key))[key];
+                if (stored && stored.data && Date.now() - stored.timestamp < ttl) {
+                    this._memo.set(key, stored.data);
+                    return stored.data;
+                }
+            } catch (_) { /* no cache available */ }
+
+            const data = await loader();
+            const hasData = Array.isArray(data) ? data.length > 0 : Boolean(data);
+            if (hasData) {
+                this._memo.set(key, data);
+                try {
+                    await chrome.storage.local.set({ [key]: { data, timestamp: Date.now() } });
+                } catch (_) { /* storage full */ }
+            }
+            return data || [];
+        })();
+
+        this._cachedInflight.set(key, task);
+        try {
+            return await task;
+        } finally {
+            this._cachedInflight.delete(key);
         }
-        return data || [];
     },
 
     staticTtl: 7 * 24 * 60 * 60 * 1000,
+    routeStopTtl: 24 * 60 * 60 * 1000,
 
     // ---------- reference data ----------
 
@@ -147,6 +249,25 @@ const API = {
         });
     },
 
+    loadNlbRoutes() {
+        return this._cached('nlbRoutes', this.staticTtl, async () => {
+            const res = await this.rateLimitedFetch(`${this.baseUrls.nlb}/route.php?action=list`);
+            return (res?.routes || []).map(r => ({
+                routeId: String(r.routeId),
+                route: String(r.routeNo || '').trim(),
+                routeName_c: r.routeName_c || '',
+                routeName_e: r.routeName_e || ''
+            })).filter(r => r.route);
+        });
+    },
+
+    _splitNlbName(name) {
+        const text = String(name || '').trim();
+        const idx = text.indexOf('>');
+        if (idx === -1) return [text, text];
+        return [text.slice(0, idx).trim(), text.slice(idx + 1).trim()];
+    },
+
     // The full KMB stop list (~6.7k stops, one request) — used to name every
     // KMB stop on a route without 20 individual lookups.
     getAllStops() {
@@ -163,15 +284,37 @@ const API = {
         return this._kmbStopMap;
     },
 
+    async _loadCtbStopsStorage() {
+        if (this._ctbStopsLoadedPromise) return this._ctbStopsLoadedPromise;
+        this._ctbStopsLoadedPromise = (async () => {
+            try {
+                const known = (await chrome.storage.local.get('ctbStops')).ctbStops || {};
+                for (const [id, info] of Object.entries(known)) {
+                    if (info && info.name_tc && !this._ctbStopNames.has(id)) {
+                        this._ctbStopNames.set(id, info);
+                    }
+                }
+            } catch (_) { /* ignore storage errors */ }
+        })();
+        return this._ctbStopsLoadedPromise;
+    },
+
     // ---------- search ----------
 
-    // Returns [{ route, providers: ['kmb','ctb','gmb'] }], exact match first.
+    _routeRank(route, q) {
+        const u = String(route || '').toUpperCase();
+        if (u === q) return 0;
+        if (u.startsWith(q)) return 1;
+        return 2;
+    },
+
+    // Returns [{ route, providers: ['kmb','ctb','gmb','nlb'] }], exact then prefix matches first.
     async searchRoutes(query) {
         const q = String(query).trim().toUpperCase();
         if (!q) return [];
 
-        const [kmb, ctb, gmb] = await Promise.all([
-            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex()
+        const [kmb, ctb, gmb, nlb] = await Promise.all([
+            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex(), this.loadNlbRoutes()
         ]);
 
         const hits = new Map();
@@ -182,11 +325,12 @@ const API = {
         kmb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'kmb'));
         ctb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'ctb'));
         gmb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'gmb'));
+        nlb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'nlb'));
 
         return [...hits.entries()]
             .map(([route, providers]) => ({ route, providers: [...providers] }))
             .sort((a, b) =>
-                (a.route.toUpperCase() === q ? 0 : 1) - (b.route.toUpperCase() === q ? 0 : 1) ||
+                this._routeRank(a.route, q) - this._routeRank(b.route, q) ||
                 a.route.length - b.route.length ||
                 a.route.localeCompare(b.route)
             );
@@ -195,55 +339,92 @@ const API = {
     // Every direction of a route code, from all operators that run it.
     async getRouteVariants(routeCode) {
         const rn = String(routeCode).toUpperCase();
-        const [kmb, ctb, gmbIndex] = await Promise.all([
-            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex()
+        const [kmb, ctb, gmbIndex, nlb] = await Promise.all([
+            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex(), this.loadNlbRoutes()
         ]);
         const out = [];
 
-        // KMB: the list already carries one row per (direction, service type).
-        // Collapse service types that start at the same place; keep the primary.
+        // KMB: keep every distinct (bound, origin, destination); collapse only
+        // duplicate service types sharing identical endpoints while retaining their IDs.
         const kmbRows = kmb
             .filter(r => r.route && r.route.toUpperCase() === rn)
             .sort((a, b) => a.bound.localeCompare(b.bound) || Number(a.service_type) - Number(b.service_type));
-        const seen = new Set();
+        const byEndpoint = new Map();
+        const kmbOut = [];
         for (const r of kmbRows) {
-            const key = `${r.bound}|${r.orig_en}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            out.push({
-                _provider: 'kmb', route: r.route, dir: r.bound, service_type: r.service_type,
+            const key = `${r.bound}|${r.orig_en}|${r.dest_en}`;
+            const st = String(r.service_type || '1');
+            if (byEndpoint.has(key)) {
+                const existing = byEndpoint.get(key);
+                if (!existing.service_types.includes(st)) existing.service_types.push(st);
+                continue;
+            }
+            const variant = {
+                _provider: 'kmb', route: r.route, dir: r.bound, service_type: st,
+                service_types: [st],
                 orig_tc: r.orig_tc, orig_en: r.orig_en, dest_tc: r.dest_tc, dest_en: r.dest_en
-            });
+            };
+            byEndpoint.set(key, variant);
+            kmbOut.push(variant);
         }
+        const boundCounts = new Map();
+        kmbOut.forEach(v => boundCounts.set(v.dir, (boundCounts.get(v.dir) || 0) + 1));
+        kmbOut.forEach(v => {
+            if (boundCounts.get(v.dir) > 1 && v.service_type !== '1') {
+                v.note_tc = '特別班次';
+                v.note_en = 'Special';
+            }
+            out.push(v);
+        });
 
         // CTB: the list row describes the outbound; the inbound is its reverse.
-        const c = ctb.find(r => r.route && r.route.toUpperCase() === rn);
-        if (c) {
+        const ctbSeen = new Set();
+        for (const c of ctb.filter(r => r.route && r.route.toUpperCase() === rn)) {
+            const key = `${c.orig_en}|${c.dest_en}`;
+            if (ctbSeen.has(key)) continue;
+            ctbSeen.add(key);
             const base = { _provider: 'ctb', route: c.route, service_type: '1' };
             out.push({ ...base, dir: 'outbound', orig_tc: c.orig_tc, orig_en: c.orig_en, dest_tc: c.dest_tc, dest_en: c.dest_en });
             out.push({ ...base, dir: 'inbound', orig_tc: c.dest_tc, orig_en: c.dest_en, dest_tc: c.orig_tc, dest_en: c.orig_en });
         }
 
-        // GMB: codes repeat across regions, so resolve each region that has it.
+        // GMB: codes repeat across regions, so resolve each region in parallel and cache.
         const regions = [...new Set(gmbIndex.filter(r => r.route.toUpperCase() === rn).map(r => r.region))];
-        for (const region of regions) {
-            let entries = [];
+        const gmbRegionResults = await Promise.all(regions.map(async (region) => {
             try {
-                const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route/${region}/${rn}`);
-                entries = res?.data || [];
-            } catch (_) { continue; }
-
-            for (const e of entries) {
-                for (const d of e.directions || []) {
-                    out.push({
-                        _provider: 'gmb', route: e.route_code, dir: d.route_seq,
-                        service_type: String(e.route_id), route_id: e.route_id, region,
-                        orig_tc: d.orig_tc, orig_en: d.orig_en,
-                        dest_tc: d.dest_tc, dest_en: d.dest_en,
-                        note_en: e.description_en || ''
-                    });
+                const entries = await this._cached(`gmbRoute:${region}:${rn}`, this.staticTtl, async () => {
+                    const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route/${region}/${rn}`);
+                    return res?.data || [];
+                });
+                const regionVariants = [];
+                for (const e of entries) {
+                    for (const d of e.directions || []) {
+                        regionVariants.push({
+                            _provider: 'gmb', route: e.route_code, dir: d.route_seq,
+                            service_type: String(e.route_id), route_id: e.route_id, region,
+                            orig_tc: d.orig_tc, orig_en: d.orig_en,
+                            dest_tc: d.dest_tc, dest_en: d.dest_en,
+                            note_tc: e.description_tc || '',
+                            note_en: e.description_en || ''
+                        });
+                    }
                 }
+                return regionVariants;
+            } catch (_) {
+                return [];
             }
+        }));
+        for (const list of gmbRegionResults) out.push(...list);
+
+        // NLB: each routeId is already a single direction.
+        for (const r of nlb.filter(x => x.route && x.route.toUpperCase() === rn)) {
+            const [orig_tc, dest_tc] = this._splitNlbName(r.routeName_c);
+            const [orig_en, dest_en] = this._splitNlbName(r.routeName_e);
+            out.push({
+                _provider: 'nlb', route: r.route, dir: String(r.routeId),
+                service_type: String(r.routeId), route_id: String(r.routeId),
+                orig_tc, orig_en, dest_tc, dest_en
+            });
         }
 
         return out;
@@ -254,14 +435,19 @@ const API = {
     async getRouteStops(variant) {
         if (variant._provider === 'ctb') return this._ctbStops(variant);
         if (variant._provider === 'gmb') return this._gmbStops(variant);
+        if (variant._provider === 'nlb') return this._nlbStops(variant);
         return this._kmbStops(variant);
     },
 
     async _kmbStops(v) {
         const dir = v.dir === 'I' ? 'inbound' : 'outbound';
-        const res = await this.rateLimitedFetch(`${this.baseUrls.kmb}/route-stop/${v.route}/${dir}/${v.service_type || '1'}`);
+        const st = v.service_type || '1';
+        const rows = await this._cached(`kmbRouteStops:${v.route}:${dir}:${st}`, this.routeStopTtl, async () => {
+            const res = await this.rateLimitedFetch(`${this.baseUrls.kmb}/route-stop/${v.route}/${dir}/${st}`);
+            return res?.data || [];
+        });
         const byId = await this._stopsById();
-        return (res?.data || []).map((rs, i) => {
+        return rows.map((rs, i) => {
             const info = byId.get(rs.stop) || {};
             return {
                 seq: Number(rs.seq || i + 1),
@@ -273,35 +459,59 @@ const API = {
     },
 
     async _ctbStops(v) {
-        // CTB has no bulk stop endpoint, so names are resolved once and kept.
-        const res = await this.rateLimitedFetch(`${this.baseUrls.ctb}/route-stop/ctb/${v.route}/${v.dir}`);
-        let known = {};
-        try { known = (await chrome.storage.local.get('ctbStops')).ctbStops || {}; } catch (_) {}
+        const fetchDir = (dir) => this._cached(`ctbRouteStops:${v.route}:${dir}`, this.routeStopTtl, async () => {
+            const res = await this.rateLimitedFetch(`${this.baseUrls.ctb}/route-stop/ctb/${v.route}/${dir}`);
+            return res?.data || [];
+        });
 
-        const out = [];
-        for (const rs of res?.data || []) {
-            let d = this._ctbStopNames.get(rs.stop) || known[rs.stop];
-            if (!d) {
-                try { d = (await this.rateLimitedFetch(`${this.baseUrls.ctb}/stop/${rs.stop}`))?.data; } catch (_) { d = null; }
+        let stopRows = await fetchDir(v.dir);
+        if (!stopRows.length) {
+            const altDir = v.dir === 'outbound' ? 'inbound' : 'outbound';
+            const altRows = await fetchDir(altDir);
+            if (altRows.length) {
+                v.dir = altDir;
+                stopRows = altRows;
             }
-            if (d && d.name_tc) {
-                this._ctbStopNames.set(rs.stop, d);
-                known[rs.stop] = { name_tc: d.name_tc, name_en: d.name_en };
+        }
+        if (!stopRows.length) return [];
+
+        await this._loadCtbStopsStorage();
+
+        const missingIds = [...new Set(stopRows.map(rs => rs.stop).filter(id => !this._ctbStopNames.has(id)))];
+        if (missingIds.length) {
+            let added = 0;
+            await Promise.all(missingIds.map(async (id) => {
+                try {
+                    const d = (await this.rateLimitedFetch(`${this.baseUrls.ctb}/stop/${id}`))?.data;
+                    if (d && d.name_tc) {
+                        this._ctbStopNames.set(id, { name_tc: d.name_tc, name_en: d.name_en });
+                        added++;
+                    }
+                } catch (_) { /* keep stop ID fallback */ }
+            }));
+            if (added > 0) {
+                const persisted = Object.fromEntries(this._ctbStopNames.entries());
+                try { await chrome.storage.local.set({ ctbStops: persisted }); } catch (_) {}
             }
-            out.push({
+        }
+
+        return stopRows.map(rs => {
+            const d = this._ctbStopNames.get(rs.stop);
+            return {
                 seq: Number(rs.seq),
                 id: rs.stop,
                 name_tc: d?.name_tc || rs.stop,
                 name_en: d?.name_en || rs.stop
-            });
-        }
-        try { await chrome.storage.local.set({ ctbStops: known }); } catch (_) {}
-        return out;
+            };
+        });
     },
 
     async _gmbStops(v) {
-        const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route-stop/${v.route_id}/${v.dir}`);
-        return (res?.data?.route_stops || []).map(s => ({
+        const rows = await this._cached(`gmbRouteStops:${v.route_id}:${v.dir}`, this.routeStopTtl, async () => {
+            const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route-stop/${v.route_id}/${v.dir}`);
+            return res?.data?.route_stops || [];
+        });
+        return rows.map(s => ({
             seq: Number(s.stop_seq),
             id: String(s.stop_id),
             name_tc: s.name_tc,
@@ -309,7 +519,28 @@ const API = {
         }));
     },
 
+    async _nlbStops(v) {
+        const routeId = String(v.route_id || v.dir);
+        const rows = await this._cached(`nlbRouteStops:${routeId}`, this.routeStopTtl, async () => {
+            const res = await this.rateLimitedFetch(`${this.baseUrls.nlb}/stop.php?action=list&routeId=${encodeURIComponent(routeId)}`);
+            return res?.stops || [];
+        });
+        return rows.map((s, i) => ({
+            seq: i + 1,
+            id: String(s.stopId),
+            name_tc: s.stopName_c || String(s.stopId),
+            name_en: s.stopName_e || String(s.stopId)
+        }));
+    },
+
     // ---------- ETA ----------
+
+    _normalizeNlbTime(str) {
+        if (!str) return null;
+        const s = String(str).trim();
+        if (s.includes('T')) return s;
+        return `${s.replace(' ', 'T')}+08:00`;
+    },
 
     _eta(row) {
         const f = this.formatETA(row.eta);
@@ -337,14 +568,21 @@ const API = {
     },
 
     // Map of stop seq -> [eta]. KMB answers the whole route in one call;
-    // CTB and GMB only expose per-stop ETA, so they are fetched in batches.
-    async getRouteEtas(variant, stops, onBatch) {
+    // CTB, GMB, and NLB expose per-stop ETA, so they are fetched in batches.
+    async getRouteEtas(variant, stops, onBatch, options = {}) {
         const map = new Map();
+        const signal = options.signal || null;
+        const fetchOpts = {
+            forceRefresh: Boolean(options.forceRefresh),
+            ...(signal ? { signal } : {})
+        };
 
         if (variant._provider === 'kmb') {
             try {
+                const primarySt = String(variant.service_type || '1');
                 const res = await this.rateLimitedFetch(
-                    `${this.baseUrls.kmb}/route-eta/${variant.route}/${variant.service_type || '1'}`
+                    `${this.baseUrls.kmb}/route-eta/${variant.route}/${primarySt}`,
+                    fetchOpts
                 );
                 for (const row of res?.data || []) {
                     if (row.dir !== variant.dir || !row.eta) continue;
@@ -353,49 +591,123 @@ const API = {
                     map.get(seq).push(this._eta(row));
                 }
                 map.forEach((list, seq) => map.set(seq, this._fresh(list)));
+
+                // If primary service_type has no active ETAs, check sibling service_types mapped by stop ID.
+                const hasAny = [...map.values()].some(list => list.length > 0);
+                const siblings = (variant.service_types || []).map(String).filter(st => st !== primarySt);
+                if (!hasAny && siblings.length > 0 && !signal?.aborted) {
+                    const seqByStopId = new Map(stops.map(s => [s.id, s.seq]));
+                    await Promise.all(siblings.map(async (st) => {
+                        try {
+                            const [sibRes, sibStops] = await Promise.all([
+                                this.rateLimitedFetch(`${this.baseUrls.kmb}/route-eta/${variant.route}/${st}`, fetchOpts),
+                                this._kmbStops({ ...variant, service_type: st })
+                            ]);
+                            const stopIdBySeq = new Map(sibStops.map(s => [s.seq, s.id]));
+                            for (const row of sibRes?.data || []) {
+                                if (row.dir !== variant.dir || !row.eta) continue;
+                                const stopId = stopIdBySeq.get(Number(row.seq));
+                                const targetSeq = seqByStopId.get(stopId);
+                                if (targetSeq == null) continue;
+                                if (!map.has(targetSeq)) map.set(targetSeq, []);
+                                map.get(targetSeq).push(this._eta(row));
+                            }
+                        } catch (_) { /* ignore sibling errors */ }
+                    }));
+                    map.forEach((list, seq) => map.set(seq, this._fresh(list)));
+                }
             } catch (e) {
-                console.warn('KMB route ETA failed:', e);
+                if (!signal?.aborted) console.warn('KMB route ETA failed:', e);
             }
-            if (onBatch) onBatch(map);
+            if (onBatch && !signal?.aborted) onBatch(map);
             return map;
         }
 
-        const chunk = 6;
+        const chunk = 10;
         for (let i = 0; i < stops.length; i += chunk) {
+            if (signal?.aborted) return map;
             await Promise.all(stops.slice(i, i + chunk).map(async stop => {
-                const list = await this.getStopRouteEtas(stop.id, variant);
+                if (signal?.aborted) return;
+                const list = await this.getStopRouteEtas(stop.id, variant, stop.seq, options);
                 if (list.length) map.set(stop.seq, list);
             }));
+            if (signal?.aborted) return map;
             if (onBatch) onBatch(map);
         }
         return map;
     },
 
     // ETAs for one stop on one route (favourites, expanded stop rows).
-    async getStopRouteEtas(stopId, variant) {
+    async getStopRouteEtas(stopId, variant, stopSeq = null, options = {}) {
+        const signal = options.signal || null;
+        const fetchOpts = {
+            forceRefresh: Boolean(options.forceRefresh),
+            ...(signal ? { signal } : {})
+        };
         try {
             if (variant._provider === 'ctb') {
-                const res = await this.rateLimitedFetch(`${this.baseUrls.ctb}/eta/ctb/${stopId}/${variant.route}`);
-                return this._fresh((res?.data || [])
-                    .filter(r => this._ctbDirMatches(r.dir, variant.dir) && r.eta)
-                    .map(r => this._eta(r)));
+                const res = await this.rateLimitedFetch(`${this.baseUrls.ctb}/eta/ctb/${stopId}/${variant.route}`, fetchOpts);
+                const dirRows = (res?.data || []).filter(r => this._ctbDirMatches(r.dir, variant.dir) && r.eta);
+                let matched = dirRows;
+                if (stopSeq != null) {
+                    const seqRows = dirRows.filter(r => !r.seq || Number(r.seq) === Number(stopSeq));
+                    if (seqRows.length) matched = seqRows;
+                }
+                return this._fresh(matched.map(r => this._eta(r)));
             }
             if (variant._provider === 'gmb') {
-                const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/eta/stop/${stopId}`);
-                const entry = (res?.data || [])
-                    .find(d => d.route_id === variant.route_id && d.route_seq === variant.dir);
+                const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/eta/stop/${stopId}`, fetchOpts);
+                const matches = (res?.data || []).filter(d =>
+                    Number(d.route_id) === Number(variant.route_id) && Number(d.route_seq) === Number(variant.dir)
+                );
+                const entry = (stopSeq != null && matches.find(d => Number(d.stop_seq) === Number(stopSeq))) || matches[0];
                 return this._fresh((entry?.eta || []).map(e => this._eta({
                     eta: e.timestamp, rmk_tc: e.remarks_tc, rmk_en: e.remarks_en
                 })));
             }
+            if (variant._provider === 'nlb') {
+                const routeId = String(variant.route_id || variant.dir);
+                const res = await this.rateLimitedFetch(
+                    `${this.baseUrls.nlb}/stop.php?action=estimatedArrivals&routeId=${encodeURIComponent(routeId)}&stopId=${encodeURIComponent(stopId)}&language=zh`,
+                    fetchOpts
+                );
+                return this._fresh((res?.estimatedArrivals || [])
+                    .filter(e => e.estimatedArrivalTime)
+                    .map(e => this._eta({
+                        eta: this._normalizeNlbTime(e.estimatedArrivalTime),
+                        rmk_tc: e.routeVariantName || (Number(e.noGPS) === 1 ? '原定班次' : ''),
+                        rmk_en: e.routeVariantName || (Number(e.noGPS) === 1 ? 'Scheduled' : '')
+                    })));
+            }
+            const primarySt = String(variant.service_type || '1');
             const res = await this.rateLimitedFetch(
-                `${this.baseUrls.kmb}/eta/${stopId}/${variant.route}/${variant.service_type || '1'}`
+                `${this.baseUrls.kmb}/eta/${stopId}/${variant.route}/${primarySt}`,
+                fetchOpts
             );
-            return this._fresh((res?.data || [])
+            let list = this._fresh((res?.data || [])
                 .filter(r => r.dir === variant.dir && r.eta)
                 .map(r => this._eta(r)));
+
+            const siblings = (variant.service_types || []).map(String).filter(st => st !== primarySt);
+            if (!list.length && siblings.length > 0 && !signal?.aborted) {
+                const sibLists = await Promise.all(siblings.map(async (st) => {
+                    try {
+                        const r = await this.rateLimitedFetch(
+                            `${this.baseUrls.kmb}/eta/${stopId}/${variant.route}/${st}`,
+                            fetchOpts
+                        );
+                        return this._fresh((r?.data || [])
+                            .filter(row => row.dir === variant.dir && row.eta)
+                            .map(row => this._eta(row)));
+                    } catch (_) {
+                        return [];
+                    }
+                }));
+                list = sibLists.find(l => l.length > 0) || [];
+            }
+            return list;
         } catch (e) {
-            console.warn('Stop ETA failed:', e);
+            if (!signal?.aborted) console.warn('Stop ETA failed:', e);
             return [];
         }
     },

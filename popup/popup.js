@@ -1,7 +1,12 @@
 // EasyETA popup — home / search / route details / settings.
 
-const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB' };
+const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB', nlb: 'NLB' };
+const GMB_REGIONS = {
+    en: { HKI: 'HKI', KLN: 'KLN', NT: 'NT' },
+    'zh-HK': { HKI: '港島', KLN: '九龍', NT: '新界' }
+};
 const REFRESH_MS = 30000;
+const SEARCH_PAGE_SIZE = 15;
 
 const $ = (id) => document.getElementById(id);
 
@@ -13,23 +18,57 @@ class App {
         this.searchMode = 'route';
         this.searchTimer = null;
         this.refreshTimer = null;
+        this.homeRefreshTimer = null;
         this.variant = null;
         this.stops = [];
         this.etaMap = new Map();
         this.expanded = new Set();
         this.favTab = 'all';
         this.recentExpanded = false;
+        this.searchSeq = 0;
+        this.homeSeq = 0;
+        this.detailsSeq = 0;
+        this.detailsAbort = null;
     }
 
     async init() {
-        await I18n.init();
+        this.detectFluidMode();
         this.applyTheme();
         this.bindNav();
         this.bindSearch();
         this.bindHeader();
+        await I18n.init();
+        this.bindStaticI18n();
         this.renderSettings();
         await this.loadData();
-        await this.renderHome();
+
+        // Auto-select the highest-priority active folder that actually has favourites.
+        const activeFolder = this.getActiveFolders().find(f =>
+            this.favorites.some(fav => fav.folder === f.id)
+        );
+        if (activeFolder) this.favTab = activeFolder.id;
+
+        if (location.hash === '#search') {
+            this.navigate('view-search');
+        } else if (this.view === 'view-home') {
+            $('refresh-btn').classList.remove('hidden');
+            await this.renderHome();
+            this.startHomeRefresh();
+        }
+
+        // Pre-warm static route indices after the first paint.
+        setTimeout(() => API.prewarm(), 100);
+    }
+
+    detectFluidMode() {
+        try {
+            const popups = chrome.extension?.getViews?.({ type: 'popup' }) || [];
+            if (!popups.includes(window)) {
+                document.documentElement.classList.add('fluid-mode');
+            }
+        } catch (_) {
+            document.documentElement.classList.add('fluid-mode');
+        }
     }
 
     // ---------- data ----------
@@ -49,9 +88,15 @@ class App {
                 if (!t) return false;
                 if (t.perday) {
                     const d = t.perday[day];
-                    return !!d && time >= d.start && time <= d.end;
+                    if (!d) return false;
+                    return d.start <= d.end
+                        ? (time >= d.start && time <= d.end)
+                        : (time >= d.start || time <= d.end);
                 }
-                return (t.days || []).includes(day) && time >= t.startTime && time <= t.endTime;
+                if (!(t.days || []).includes(day)) return false;
+                return t.startTime <= t.endTime
+                    ? (time >= t.startTime && time <= t.endTime)
+                    : (time >= t.startTime || time <= t.endTime);
             })
             .sort((a, b) => (a.priority || 999) - (b.priority || 999));
     }
@@ -59,7 +104,9 @@ class App {
     variantOfFav(fav) {
         return {
             _provider: fav.provider, route: fav.route, dir: fav.dir,
-            service_type: fav.service_type, route_id: fav.route_id, region: fav.region,
+            service_type: fav.service_type,
+            ...(fav.service_types ? { service_types: fav.service_types } : {}),
+            route_id: fav.route_id, region: fav.region,
             orig_tc: fav.orig_tc, orig_en: fav.orig_en, dest_tc: fav.dest_tc, dest_en: fav.dest_en
         };
     }
@@ -87,7 +134,27 @@ class App {
 
     bindHeader() {
         $('back-btn').addEventListener('click', () => this.navigate('view-home'));
-        $('refresh-btn').addEventListener('click', () => this.variant && this.loadStops(this.variant));
+        $('refresh-btn').addEventListener('click', async () => {
+            const btn = $('refresh-btn');
+            if (btn.classList.contains('spinning')) return;
+            btn.classList.add('spinning');
+            try {
+                if (this.view === 'view-details' && this.variant) {
+                    await this.refreshEtas(this.variant, { forceRefresh: true });
+                } else if (this.view === 'view-home') {
+                    await this.refreshHomeEtas({ forceRefresh: true });
+                }
+            } finally {
+                btn.classList.remove('spinning');
+            }
+        });
+    }
+
+    cancelDetails() {
+        if (this.detailsAbort) {
+            this.detailsAbort.abort();
+            this.detailsAbort = null;
+        }
     }
 
     navigate(view) {
@@ -96,18 +163,26 @@ class App {
         document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.target === view));
 
         const detail = view === 'view-details';
+        const canRefresh = detail || view === 'view-home';
         $('back-btn').classList.toggle('hidden', !detail);
-        $('refresh-btn').classList.toggle('hidden', !detail);
+        $('refresh-btn').classList.toggle('hidden', !canRefresh);
         $('header-title').classList.toggle('hidden', detail);
         $('header-sub').classList.toggle('hidden', !detail);
 
         if (!detail) {
             this.stopRefresh();
+            this.cancelDetails();
             $('header-title').textContent = 'EasyETA';
             $('header-sub').textContent = '';
             $('header-sub').classList.remove('visible');
         }
-        if (view === 'view-home') this.renderHome();
+        if (view !== 'view-home') {
+            this.stopHomeRefresh();
+        }
+        if (view === 'view-home') {
+            this.renderHome();
+            this.startHomeRefresh();
+        }
         if (view === 'view-search') setTimeout(() => $('search-input').focus(), 50);
     }
 
@@ -138,7 +213,7 @@ class App {
         tabsEl.classList.remove('hidden');
         tabsEl.innerHTML = tabs.map(t => `
             <button class="tab-btn ${this.favTab === t.id ? 'active' : ''} ${t.active ? 'is-live' : ''}"
-                    data-fav-tab="${t.id}" ${t.color ? `style="--tab-color:${t.color}"` : ''}>
+                    data-fav-tab="${escapeHtml(t.id)}" ${t.color ? `style="--tab-color:${escapeHtml(t.color)}"` : ''}>
                 ${t.active ? '<span class="live-dot"></span>' : ''}${escapeHtml(t.name)}
             </button>`).join('');
 
@@ -150,11 +225,16 @@ class App {
         });
     }
 
-    async renderFavorites() {
-        const list = $('favorites-list');
-        const favs = this.favTab === 'all'
+    _visibleFavorites() {
+        return this.favTab === 'all'
             ? this.favorites
             : this.favorites.filter(f => f.folder === this.favTab);
+    }
+
+    async renderFavorites() {
+        const list = $('favorites-list');
+        const favs = this._visibleFavorites();
+        this.homeSeq++;
 
         if (favs.length === 0) {
             list.innerHTML = `<div class="empty-state">
@@ -167,29 +247,63 @@ class App {
             return;
         }
 
-        list.innerHTML = favs.map(fav => `
-            <div class="list-item fav-row" data-id="${fav.id}">
-                <div class="route-badge ${fav.provider}">${escapeHtml(fav.route)}</div>
+        list.innerHTML = favs.map(fav => {
+            const destText = localized(fav.dest_tc, fav.dest_en) || fav.dest || '';
+            const stopText = localized(fav.stopNameTc, fav.stopName) || fav.stopName || '';
+            const title = fav.nickname ? fav.nickname : destText;
+            const subtitle = fav.nickname
+                ? `${destText ? `→ ${destText} · ` : ''}${stopText}`
+                : stopText;
+            return `
+            <div class="list-item fav-row" data-id="${escapeHtml(fav.id)}">
+                <div class="route-badge ${escapeHtml(fav.provider)}">${escapeHtml(fav.route)}</div>
                 <div class="list-content">
-                    <div class="list-title">${escapeHtml(localized(fav.dest_tc, fav.dest_en) || fav.dest || '')}</div>
-                    <div class="list-subtitle">${escapeHtml(localized(fav.stopNameTc, fav.stopName) || fav.stopName || '')}</div>
+                    <div class="list-title">${escapeHtml(title)}</div>
+                    <div class="list-subtitle">${escapeHtml(subtitle)}</div>
                 </div>
-                <div class="eta-chips" data-eta-for="${fav.id}"><span class="eta-chip muted">···</span></div>
-            </div>`).join('');
+                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}"><span class="eta-chip muted">···</span></div>
+            </div>`;
+        }).join('');
 
         list.querySelectorAll('.fav-row').forEach(row => {
-            row.addEventListener('click', async () => {
+            row.addEventListener('click', () => {
                 const fav = this.favorites.find(f => f.id === row.dataset.id);
-                if (fav) this.openDetails(this.variantOfFav(fav), { focusStop: fav.stopId });
+                if (fav) this.openDetails(this.variantOfFav(fav), { focusStop: fav.stopId, focusSeq: fav.stopSeq });
             });
         });
 
-        // ETAs land per favourite as they arrive, so the list is never blocked.
-        favs.forEach(async fav => {
-            const etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav));
+        this.refreshHomeEtas();
+    }
+
+    async refreshHomeEtas(options = {}) {
+        const list = $('favorites-list');
+        const favs = this._visibleFavorites();
+        if (!favs.length) return;
+        const seq = this.homeSeq;
+
+        await Promise.all(favs.map(async fav => {
+            const etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, options);
+            if (seq !== this.homeSeq || this.view !== 'view-home') return;
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
             if (slot) slot.innerHTML = etaChips(etas);
+        }));
+    }
+
+    startHomeRefresh() {
+        this.stopHomeRefresh();
+        chrome.storage.sync.get('autoRefresh', ({ autoRefresh }) => {
+            if (autoRefresh === false) return;
+            if (this.view !== 'view-home') return;
+            this.homeRefreshTimer = setInterval(() => {
+                if (this.view !== 'view-home') return this.stopHomeRefresh();
+                this.refreshHomeEtas();
+            }, REFRESH_MS);
         });
+    }
+
+    stopHomeRefresh() {
+        if (this.homeRefreshTimer) clearInterval(this.homeRefreshTimer);
+        this.homeRefreshTimer = null;
     }
 
     renderRecent() {
@@ -203,7 +317,7 @@ class App {
             const shown = this.recentExpanded ? recents : recents.slice(0, 3);
             list.innerHTML = shown.map(r => `
                 <div class="list-item recent-row" data-route="${escapeHtml(r.route)}">
-                    <div class="route-badge ${r._provider || 'kmb'}">${escapeHtml(r.route)}</div>
+                    <div class="route-badge ${escapeHtml(r._provider || 'kmb')}">${escapeHtml(r.route)}</div>
                     <div class="list-content">
                         <div class="list-title">${escapeHtml(localized(r.dest_tc, r.dest_en) || '')}</div>
                         <div class="list-subtitle">${I18n.t('home.last_viewed', { date: new Date(r.searchedAt).toLocaleDateString() })}</div>
@@ -214,6 +328,7 @@ class App {
                 row.addEventListener('click', () => {
                     this.navigate('view-search');
                     $('search-input').value = row.dataset.route;
+                    $('search-clear').classList.remove('hidden');
                     this.runSearch(row.dataset.route);
                 });
             });
@@ -240,14 +355,17 @@ class App {
             const q = input.value.trim();
             $('search-clear').classList.toggle('hidden', !q);
             clearTimeout(this.searchTimer);
+            this.searchSeq++;
             if (!q) {
                 $('search-results').innerHTML = this.searchHint();
                 return;
             }
-            this.searchTimer = setTimeout(() => this.runSearch(q), 280);
+            this.searchTimer = setTimeout(() => this.runSearch(q), 150);
         });
 
         $('search-clear').addEventListener('click', () => {
+            clearTimeout(this.searchTimer);
+            this.searchSeq++;
             input.value = '';
             $('search-clear').classList.add('hidden');
             $('search-results').innerHTML = this.searchHint();
@@ -257,6 +375,8 @@ class App {
         $('search-mode-toggle').addEventListener('click', (e) => {
             const btn = e.target.closest('.segment-btn');
             if (!btn) return;
+            clearTimeout(this.searchTimer);
+            this.searchSeq++;
             document.querySelectorAll('#search-mode-toggle .segment-btn').forEach(b => b.classList.toggle('active', b === btn));
             this.searchMode = btn.dataset.mode;
             input.placeholder = I18n.t(this.searchMode === 'stop' ? 'search.placeholder_stop' : 'search.placeholder');
@@ -275,61 +395,101 @@ class App {
     }
 
     async runSearch(query) {
+        const seq = ++this.searchSeq;
         const box = $('search-results');
         box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
         try {
-            return this.searchMode === 'stop' ? await this.runStopSearch(query) : await this.runRouteSearch(query);
+            return this.searchMode === 'stop'
+                ? await this.runStopSearch(query, seq)
+                : await this.runRouteSearch(query, seq);
         } catch (e) {
+            if (seq !== this.searchSeq) return;
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.error', { message: escapeHtml(e.message) })}</p></div>`;
         }
     }
 
-    async runRouteSearch(query) {
+    async runRouteSearch(query, seq) {
         const box = $('search-results');
         const matches = await API.searchRoutes(query);
+        if (seq !== this.searchSeq) return;
+
         if (!matches.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results')}</p></div>`;
             return;
         }
 
         box.innerHTML = '';
-        for (const match of matches.slice(0, 8)) {
-            const variants = await API.getRouteVariants(match.route);
-            if (!variants.length) continue;
 
-            const group = document.createElement('div');
-            group.className = 'route-group';
-            group.innerHTML = `
-                <div class="route-group-head">
-                    <span class="route-code">${escapeHtml(match.route)}</span>
-                    <span class="chips">${match.providers.map(p => `<span class="chip ${p}">${PROVIDERS[p]}</span>`).join('')}</span>
-                </div>
-                <div class="route-bounds"></div>`;
-            const bounds = group.querySelector('.route-bounds');
+        const renderPage = async (offset) => {
+            const slice = matches.slice(offset, offset + SEARCH_PAGE_SIZE);
+            const variantLists = await Promise.all(slice.map(m => API.getRouteVariants(m.route)));
+            if (seq !== this.searchSeq) return;
 
-            variants.forEach(v => {
-                const row = document.createElement('div');
-                row.className = 'bound-row';
-                row.innerHTML = `
-                    <div class="bound-dest">
-                        <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
-                        ${v.note_en ? `<span class="note">${escapeHtml(v.note_en)}</span>` : ''}
+            const frag = document.createDocumentFragment();
+            slice.forEach((match, idx) => {
+                const variants = variantLists[idx] || [];
+                if (!variants.length) return;
+
+                const group = document.createElement('div');
+                group.className = 'route-group';
+                group.innerHTML = `
+                    <div class="route-group-head">
+                        <span class="route-code">${escapeHtml(match.route)}</span>
+                        <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
                     </div>
-                    <div class="bound-orig">
-                        <span class="chip ${v._provider}">${PROVIDERS[v._provider]}</span>
-                        ${escapeHtml(localized(v.orig_tc, v.orig_en))}
-                    </div>`;
-                row.addEventListener('click', () => this.openDetails(v));
-                bounds.appendChild(row);
+                    <div class="route-bounds"></div>`;
+                const bounds = group.querySelector('.route-bounds');
+
+                variants.forEach(v => {
+                    const noteText = localized(v.note_tc, v.note_en);
+                    const regTag = v._provider === 'gmb' && v.region
+                        ? `<span class="region-tag">${escapeHtml(regionLabel(v.region))}</span>`
+                        : '';
+                    const row = document.createElement('div');
+                    row.className = 'bound-row';
+                    row.innerHTML = `
+                        <div class="bound-dest">
+                            <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
+                            ${noteText ? `<span class="note">${escapeHtml(noteText)}</span>` : ''}
+                        </div>
+                        <div class="bound-orig">
+                            <span class="chip ${escapeHtml(v._provider)}">${PROVIDERS[v._provider] || escapeHtml(v._provider.toUpperCase())}</span>
+                            ${regTag}
+                            ${escapeHtml(localized(v.orig_tc, v.orig_en))}
+                        </div>`;
+                    row.addEventListener('click', () => this.openDetails(v));
+                    bounds.appendChild(row);
+                });
+
+                frag.appendChild(group);
             });
 
-            box.appendChild(group);
-        }
+            box.appendChild(frag);
+
+            const nextOffset = offset + SEARCH_PAGE_SIZE;
+            if (nextOffset < matches.length) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'load-more-btn';
+                btn.textContent = I18n.t('home.show_more', { count: matches.length - nextOffset });
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    btn.textContent = I18n.t('search.searching');
+                    await renderPage(nextOffset);
+                    btn.remove();
+                });
+                box.appendChild(btn);
+            }
+        };
+
+        await renderPage(0);
     }
 
-    async runStopSearch(query) {
+    async runStopSearch(query, seq) {
         const box = $('search-results');
         const stops = await API.searchStops(query);
+        if (seq !== this.searchSeq) return;
+
         if (!stops.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results_stop')}</p></div>`;
             return;
@@ -355,10 +515,13 @@ class App {
 
     // Routes arriving at a stop, with their next buses.
     async openStop(stop) {
+        const seq = ++this.searchSeq;
         const box = $('search-results');
         box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
 
         const etas = await API.getETA(stop.stop);
+        if (seq !== this.searchSeq) return;
+
         if (!etas.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results_stop')}</p></div>`;
             return;
@@ -366,8 +529,14 @@ class App {
 
         const byRoute = new Map();
         for (const e of etas) {
-            const key = `${e.route}|${e.dir}`;
-            if (!byRoute.has(key)) byRoute.set(key, { route: e.route, dir: e.dir, dest_tc: e.dest_tc, dest_en: e.dest_en, list: [] });
+            const st = String(e.service_type || '1');
+            const key = `${e.route}|${e.dir}|${st}`;
+            if (!byRoute.has(key)) {
+                byRoute.set(key, {
+                    route: e.route, dir: e.dir, service_type: st,
+                    dest_tc: e.dest_tc, dest_en: e.dest_en, list: []
+                });
+            }
             byRoute.get(key).list.push(e);
         }
 
@@ -388,9 +557,11 @@ class App {
             row.addEventListener('click', async () => {
                 const variants = await API.getRouteVariants(route.route);
                 const match = variants.find(v =>
-                    (v._provider === 'kmb' && v.dir === route.dir) ||
-                    (v._provider !== 'kmb' && v.dest_tc === route.dest_tc)
-                ) || variants[0];
+                    v._provider === 'kmb' && v.dir === route.dir &&
+                    (String(v.service_type) === route.service_type || (v.service_types || []).includes(route.service_type))
+                ) || variants.find(v => v._provider === 'kmb' && v.dir === route.dir)
+                  || variants.find(v => v._provider !== 'kmb' && v.dest_tc === route.dest_tc)
+                  || variants[0];
                 if (match) this.openDetails(match, { focusStop: stop.stop });
             });
             group.appendChild(row);
@@ -404,7 +575,7 @@ class App {
     async openDetails(variant, opts = {}) {
         this.variant = variant;
         this.navigate('view-details');
-        $('header-sub').textContent = `${PROVIDERS[variant._provider]} · ${localized(variant.orig_tc, variant.orig_en)} → ${localized(variant.dest_tc, variant.dest_en)}`;
+        $('header-sub').textContent = `${PROVIDERS[variant._provider] || variant._provider.toUpperCase()} · ${localized(variant.orig_tc, variant.orig_en)} → ${localized(variant.dest_tc, variant.dest_en)}`;
         $('header-sub').classList.add('visible');
         $('header-title').classList.add('hidden');
 
@@ -413,19 +584,44 @@ class App {
             _provider: variant._provider, dir: variant.dir
         }).catch(() => {});
 
-        await this.loadStops(variant, opts.focusStop);
+        await this.loadStops(variant, opts);
     }
 
-    async loadStops(variant, focusStop = null) {
+    _findFocusStop(focus) {
+        if (!focus || !this.stops.length) return null;
+        if (typeof focus === 'object') {
+            if (focus.focusSeq != null) {
+                const bySeq = this.stops.find(s =>
+                    s.seq === Number(focus.focusSeq) && (!focus.focusStop || s.id === String(focus.focusStop))
+                );
+                if (bySeq) return bySeq;
+            }
+            if (focus.focusStop != null) {
+                return this.stops.find(s => s.id === String(focus.focusStop)) || null;
+            }
+            return null;
+        }
+        return this.stops.find(s => s.id === String(focus)) ||
+            this.stops.find(s => s.seq === Number(focus)) || null;
+    }
+
+    async loadStops(variant, focus = null) {
+        this.stopRefresh();
+        this.cancelDetails();
+        const seq = ++this.detailsSeq;
         const container = $('stops-container');
+        const noteText = localized(variant.note_tc, variant.note_en);
         $('details-meta').innerHTML = `<div class="route-code">${escapeHtml(variant.route)}</div>
-            <div class="meta-line"><span class="chip ${variant._provider}">${PROVIDERS[variant._provider]}</span>
-            ${escapeHtml(localized(variant.orig_tc, variant.orig_en))} → ${escapeHtml(localized(variant.dest_tc, variant.dest_en))}</div>`;
+            <div class="meta-line"><span class="chip ${escapeHtml(variant._provider)}">${PROVIDERS[variant._provider] || escapeHtml(variant._provider.toUpperCase())}</span>
+            ${escapeHtml(localized(variant.orig_tc, variant.orig_en))} → ${escapeHtml(localized(variant.dest_tc, variant.dest_en))}${noteText ? ` · ${escapeHtml(noteText)}` : ''}</div>`;
         container.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('details.loading')}</span></div>`;
 
         try {
-            this.stops = await API.getRouteStops(variant);
+            const stops = await API.getRouteStops(variant);
+            if (seq !== this.detailsSeq || this.view !== 'view-details') return;
+            this.stops = stops;
         } catch (e) {
+            if (seq !== this.detailsSeq || this.view !== 'view-details') return;
             container.innerHTML = `<div class="empty-state"><p>${I18n.t('details.error_stops')}</p></div>`;
             return;
         }
@@ -435,8 +631,9 @@ class App {
             return;
         }
 
+        const targetStop = this._findFocusStop(focus);
         this.expanded.clear();
-        if (focusStop) this.expanded.add(Number(focusStop.seq) || focusStop);
+        if (targetStop) this.expanded.add(targetStop.seq);
 
         container.innerHTML = '<div class="stop-list"></div>';
         const list = container.querySelector('.stop-list');
@@ -468,18 +665,34 @@ class App {
         });
 
         this.paintStars();
-        await this.refreshEtas(variant);
 
-        if (focusStop) {
-            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(Number(focusStop.seq) || focusStop))}"]`);
-            if (row) row.scrollIntoView({ block: 'center' });
+        if (targetStop) {
+            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(targetStop.seq))}"]`);
+            if (row) {
+                row.classList.add('open', 'focused');
+                row.scrollIntoView({ block: 'center' });
+            }
+        }
+
+        await this.refreshEtas(variant);
+        if (seq !== this.detailsSeq || this.view !== 'view-details') return;
+
+        if (targetStop) {
+            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(targetStop.seq))}"]`);
+            if (row) this.renderStopExtra(row, targetStop, this.etaMap.get(targetStop.seq) || []);
         }
 
         this.startRefresh(variant);
     }
 
-    async refreshEtas(variant) {
+    async refreshEtas(variant, options = {}) {
+        this.cancelDetails();
+        const controller = new AbortController();
+        this.detailsAbort = controller;
+        const { signal } = controller;
+
         const paint = (map) => {
+            if (signal.aborted || this.view !== 'view-details' || variant !== this.variant) return;
             this.etaMap = map;
             this.stops.forEach(stop => {
                 const slot = document.querySelector(`[data-eta-seq="${stop.seq}"]`);
@@ -487,18 +700,29 @@ class App {
                 const etas = map.get(stop.seq) || [];
                 slot.innerHTML = etaChips(etas);
                 const row = slot.closest('.stop-row');
-                if (row && row.classList.contains('open')) this.renderStopExtra(row, stop, etas);
+                if (row && (row.classList.contains('open') || this.expanded.has(stop.seq))) {
+                    row.classList.add('open');
+                    this.renderStopExtra(row, stop, etas);
+                }
             });
         };
 
-        const map = await API.getRouteEtas(variant, this.stops, paint);
-        paint(map);
+        try {
+            const map = await API.getRouteEtas(variant, this.stops, paint, {
+                signal,
+                forceRefresh: Boolean(options.forceRefresh)
+            });
+            paint(map);
+        } finally {
+            if (this.detailsAbort === controller) this.detailsAbort = null;
+        }
     }
 
     startRefresh(variant) {
         this.stopRefresh();
         chrome.storage.sync.get('autoRefresh', ({ autoRefresh }) => {
             if (autoRefresh === false) return;
+            if (this.view !== 'view-details' || variant !== this.variant) return;
             this.refreshTimer = setInterval(() => {
                 if (this.view !== 'view-details') return this.stopRefresh();
                 this.refreshEtas(variant);
@@ -512,9 +736,12 @@ class App {
     }
 
     toggleStop(row, stop) {
-        row.classList.toggle('open');
-        if (row.classList.contains('open')) {
+        const isOpen = row.classList.toggle('open');
+        if (isOpen) {
+            this.expanded.add(stop.seq);
             this.renderStopExtra(row, stop, this.etaMap.get(stop.seq) || []);
+        } else {
+            this.expanded.delete(stop.seq);
         }
     }
 
@@ -524,12 +751,15 @@ class App {
             extra.innerHTML = `<div class="stop-empty">${I18n.t('details.no_scheduled')}</div>`;
             return;
         }
-        extra.innerHTML = etas.map(e => `
+        extra.innerHTML = etas.map(e => {
+            const rmk = localized(e.remark_tc, e.remark_en);
+            return `
             <div class="eta-detail">
-                <span class="eta-time">${e.time}</span>
+                <span class="eta-time">${escapeHtml(e.time)}</span>
                 <span class="eta-min">${e.minutes <= 0 ? I18n.t('details.arriving') : `${e.minutes} min`}</span>
-                ${e.remark_tc ? `<span class="eta-remark">${escapeHtml(I18n.getLang() === 'zh-HK' ? e.remark_tc : e.remark_en)}</span>` : ''}
-            </div>`).join('');
+                ${rmk ? `<span class="eta-remark">${escapeHtml(rmk)}</span>` : ''}
+            </div>`;
+        }).join('');
     }
 
     paintStars() {
@@ -538,7 +768,7 @@ class App {
             const stopId = row.dataset.stopId;
             const on = this.favorites.some(f =>
                 f.stopId === stopId && f.route === this.variant.route &&
-                f.provider === this.variant._provider && f.dir === this.variant.dir
+                f.provider === this.variant._provider && String(f.dir) === String(this.variant.dir)
             );
             row.classList.toggle('is-fav', on);
             row.querySelector('.fav-btn').innerHTML =
@@ -552,13 +782,14 @@ class App {
         const stopId = stop.id;
         const existing = this.favorites.find(f =>
             f.stopId === stopId && f.route === variant.route &&
-            f.provider === variant._provider && f.dir === variant.dir
+            f.provider === variant._provider && String(f.dir) === String(variant.dir)
         );
 
         if (existing) {
             this.favorites = this.favorites.filter(f => f !== existing);
             await Storage.saveFavorites(this.favorites);
             this.paintStars();
+            chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
             return;
         }
 
@@ -569,8 +800,10 @@ class App {
             id: `${variant._provider}-${variant.route}-${variant.dir}-${stopId}`,
             route: variant.route,
             stopId,
+            stopSeq: stop.seq,
             stopName: localized(stop.name_tc, stop.name_en),
             stopNameTc: stop.name_tc,
+            nickname: '',
             dest_tc: variant.dest_tc,
             dest_en: variant.dest_en,
             orig_tc: variant.orig_tc,
@@ -578,13 +811,14 @@ class App {
             provider: variant._provider,
             dir: variant.dir,
             service_type: variant.service_type,
+            ...(variant.service_types ? { service_types: variant.service_types } : {}),
             route_id: variant.route_id,
             region: variant.region,
             folder: folder || undefined
         });
         await Storage.saveFavorites(this.favorites);
         this.paintStars();
-        chrome.runtime.sendMessage({ action: 'refreshFavourites' });
+        chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
     }
 
     chooseFolder() {
@@ -594,8 +828,8 @@ class App {
             const modal = $('app-modal');
             $('modal-title').textContent = I18n.t('fav.choose_folder');
             $('modal-message').innerHTML = `<div class="folder-list">${this.folders.map(f => `
-                <button class="folder-option" data-folder="${f.id}">
-                    <span class="folder-dot" style="background:${f.color || 'var(--primary-color)'}"></span>${escapeHtml(f.name)}
+                <button class="folder-option" data-folder="${escapeHtml(f.id)}">
+                    <span class="folder-dot" style="background:${escapeHtml(f.color || 'var(--primary-color)')}"></span>${escapeHtml(f.name)}
                 </button>`).join('')}</div>`;
             $('modal-actions').innerHTML = `<button class="modal-btn" data-act="cancel">${I18n.t('modal.cancel')}</button>`;
 
@@ -675,6 +909,14 @@ class App {
         auto.addEventListener('change', () => {
             chrome.storage.sync.set({ autoRefresh: auto.checked });
             Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, autoRefresh: auto.checked }));
+            if (!auto.checked) {
+                this.stopRefresh();
+                this.stopHomeRefresh();
+            } else if (this.view === 'view-details' && this.variant) {
+                this.startRefresh(this.variant);
+            } else if (this.view === 'view-home') {
+                this.startHomeRefresh();
+            }
         });
 
         $('open-options').addEventListener('click', () => chrome.runtime.openOptionsPage());
@@ -683,8 +925,11 @@ class App {
     bindStaticI18n() {
         I18n.applyToDocument();
         $('search-input').placeholder = I18n.t(this.searchMode === 'stop' ? 'search.placeholder_stop' : 'search.placeholder');
+        if (!$('search-input').value.trim()) {
+            $('search-results').innerHTML = this.searchHint();
+        }
         if (this.variant) {
-            $('header-sub').textContent = `${PROVIDERS[this.variant._provider]} · ${localized(this.variant.orig_tc, this.variant.orig_en)} → ${localized(this.variant.dest_tc, this.variant.dest_en)}`;
+            $('header-sub').textContent = `${PROVIDERS[this.variant._provider] || this.variant._provider.toUpperCase()} · ${localized(this.variant.orig_tc, this.variant.orig_en)} → ${localized(this.variant.dest_tc, this.variant.dest_en)}`;
         }
     }
 }
@@ -693,6 +938,11 @@ class App {
 
 function localized(tc, en) {
     return I18n.getLang() === 'zh-HK' ? (tc || en || '') : (en || tc || '');
+}
+
+function regionLabel(region) {
+    const lang = I18n.getLang() === 'zh-HK' ? 'zh-HK' : 'en';
+    return GMB_REGIONS[lang][region] || region || '';
 }
 
 function escapeHtml(text) {

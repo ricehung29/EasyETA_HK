@@ -4,7 +4,7 @@
     "description": "擴充功能名稱"
   },
   "appDesc": {
-    "message": "智能香港公共交通工具 ETA 查詢器，支援進階規則編程及通知",
+    "message": "香港實時巴士到站時間查詢工具，支援九巴、城巴、綠色小巴及新大嶼山巴士與到站提醒通知",
     "description": "擴充功能描述"
   },
   "searchPlaceholder": {

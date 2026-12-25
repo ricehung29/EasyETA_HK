@@ -226,10 +226,14 @@ const ImportExport = {
                 
                 let combinedFavorites;
                 if (merge) {
-                    // Merge: add new favorites, avoid duplicates
+                    // Merge: add new favorites, avoid duplicates per route/provider/dir/stop
                     combinedFavorites = [...existingFavorites];
                     newFavorites.forEach(newFav => {
-                        const exists = combinedFavorites.some(f => f.stopId === newFav.stopId);
+                        const exists = combinedFavorites.some(f =>
+                            (f.id && newFav.id && f.id === newFav.id) ||
+                            (f.stopId === newFav.stopId && f.route === newFav.route &&
+                             f.provider === newFav.provider && String(f.dir) === String(newFav.dir))
+                        );
                         if (!exists) {
                             combinedFavorites.push(newFav);
                         }
@@ -302,10 +306,13 @@ const ImportExport = {
                 
                 let combinedRecentSearches;
                 if (merge) {
-                    // Merge: add new searches, avoid duplicates
+                    // Merge: add new searches, avoid duplicates per route/provider
                     combinedRecentSearches = [...existingRecentSearches];
                     newRecentSearches.forEach(newSearch => {
-                        const exists = combinedRecentSearches.some(s => s.query === newSearch.query);
+                        const exists = combinedRecentSearches.some(s =>
+                            s.route === newSearch.route &&
+                            (s._provider || '') === (newSearch._provider || '')
+                        );
                         if (!exists) {
                             combinedRecentSearches.push(newSearch);
                         }

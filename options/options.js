@@ -283,9 +283,13 @@ function setupEventListeners() {
     });
 
     // Favorites
-    elements.addFavouriteBtn.addEventListener('click', () => {
-        // Open the popup
-        chrome.action.openPopup();
+    elements.addFavouriteBtn.addEventListener('click', async () => {
+        try {
+            await chrome.action.openPopup();
+        } catch (_) {
+            const url = chrome.runtime.getURL('popup/popup.html#search');
+            chrome.tabs.create({ url });
+        }
     });
 
     // Folders
@@ -328,18 +332,13 @@ function setupSettings() {
         });
 
         elements.settingDarkMode.addEventListener('click', (e) => {
-            const isActive = e.target.classList.contains('active');
-            if (isActive) {
-                e.target.classList.remove('active');
-                document.body.classList.remove('dark-mode');
-                chrome.storage.sync.set({ theme: 'light' });
-                Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, theme: 'light' }));
-            } else {
-                e.target.classList.add('active');
-                document.body.classList.add('dark-mode');
-                chrome.storage.sync.set({ theme: 'dark' });
-                Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, theme: 'dark' }));
-            }
+            const btn = e.currentTarget;
+            const isActive = btn.classList.contains('active');
+            const nextTheme = isActive ? 'light' : 'dark';
+            btn.classList.toggle('active', !isActive);
+            document.body.classList.toggle('dark-mode', !isActive);
+            chrome.storage.sync.set({ theme: nextTheme });
+            Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, theme: nextTheme }));
         });
     }
 
@@ -353,16 +352,37 @@ function setupSettings() {
         });
 
         elements.settingAutoRefresh.addEventListener('click', (e) => {
-            const isActive = e.target.classList.contains('active');
-            chrome.storage.sync.set({ autoRefresh: !isActive });
-            Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, autoRefresh: !isActive }));
-            if (isActive) {
-                e.target.classList.remove('active');
-            } else {
-                e.target.classList.add('active');
-            }
+            const btn = e.currentTarget;
+            const nextVal = !btn.classList.contains('active');
+            btn.classList.toggle('active', nextVal);
+            chrome.storage.sync.set({ autoRefresh: nextVal });
+            Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, autoRefresh: nextVal }));
         });
     }
+}
+
+function localized(tc, en) {
+    return I18n.getLang() === 'zh-HK' ? (tc || en || '') : (en || tc || '');
+}
+
+function regionLabel(region) {
+    if (!region) return '';
+    const key = `region.${region}`;
+    const val = I18n.t(key);
+    return val === key ? region : val;
+}
+
+function providerChip(provider) {
+    const p = String(provider || 'kmb').toLowerCase();
+    return `<span class="provider-chip ${escapeHtml(p)}">${escapeHtml(p.toUpperCase())}</span>`;
+}
+
+function favDisplayDest(fav) {
+    return localized(fav.dest_tc, fav.dest_en) || fav.dest || '';
+}
+
+function favDisplayStop(fav) {
+    return localized(fav.stopNameTc, fav.stopName) || fav.stopName || fav.stopId || '';
 }
 
 function switchTab(tabName) {
@@ -372,6 +392,24 @@ function switchTab(tabName) {
     elements.tabPanes.forEach(pane => {
         pane.classList.toggle('active', pane.id === `${tabName}Tab`);
     });
+}
+
+function renderFavoriteRowHtml(fav) {
+    const dest = favDisplayDest(fav);
+    const stop = favDisplayStop(fav);
+    const routeTitle = dest ? `${fav.route} → ${dest}` : fav.route;
+    const title = fav.nickname ? `${fav.nickname} · ${routeTitle}` : routeTitle;
+    return `
+        <div class="favorite-item">
+            <div class="list-content">
+                <div class="list-title">${providerChip(fav.provider)}${escapeHtml(title)}</div>
+                <div class="list-subtitle">${escapeHtml(stop)} (${escapeHtml(fav.stopId)})</div>
+            </div>
+            <div class="list-trailing">
+                <button class="btn-secondary edit-fav-btn" data-id="${escapeHtml(fav.id)}">${escapeHtml(I18n.t('options.edit'))}</button>
+            </div>
+        </div>
+    `;
 }
 
 function renderFoldersAndFavorites() {
@@ -386,8 +424,8 @@ function renderFoldersAndFavorites() {
     if (state.folders.length === 0 && unassignedFavorites.length === 0) {
         container.innerHTML = `
             <div class="empty-state">
-                <p>No folders or favorites created yet</p>
-                <small>Create folders to organize your favorites into categories.</small>
+                <p>${escapeHtml(I18n.t('options.no_folders'))}</p>
+                <small>${escapeHtml(I18n.t('options.no_folders_desc'))}</small>
             </div>
         `;
         return;
@@ -405,34 +443,21 @@ function renderFoldersAndFavorites() {
                 <div class="folder-icon" style="color: ${folder.color};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
                 <div class="folder-info">
                     <div class="folder-name">${escapeHtml(folder.name)}</div>
-                    <div class="folder-count">${folder.favoritesCount || 0} favorites</div>
+                    <div class="folder-count">${escapeHtml(I18n.t('options.favorites_count', { count: folder.favoritesCount || 0 }))}</div>
                     <div class="folder-timeslot">${getFolderTimeslotDisplay(folder.timeslot)}</div>
                 </div>
                 ${!folder.isDefault ? `
                 <div class="folder-actions">
-                    <button class="btn-secondary folder-edit-btn" data-folder-id="${folder.id}">Edit</button>
-                    <button class="btn-danger folder-delete-btn" data-folder-id="${folder.id}">Delete</button>
+                    <button class="btn-secondary folder-edit-btn" data-folder-id="${escapeHtml(folder.id)}">${escapeHtml(I18n.t('options.edit'))}</button>
+                    <button class="btn-danger folder-delete-btn" data-folder-id="${escapeHtml(folder.id)}">${escapeHtml(I18n.t('options.delete'))}</button>
                 </div>
                 ` : ''}
             </div>
         `;
 
-        // Render favorites in this folder
         if (folderFavorites.length > 0) {
             html += '<div class="folder-favorites">';
-            folderFavorites.forEach(fav => {
-                html += `
-                <div class="favorite-item">
-                    <div class="list-content">
-                        <div class="list-title">${fav.route} to ${escapeHtml(fav.dest)}</div>
-                        <div class="list-subtitle">${escapeHtml(fav.stopName)} (${fav.stopId})</div>
-                    </div>
-                    <div class="list-trailing">
-                        <button class="btn-secondary edit-fav-btn" data-id="${fav.id}">Edit</button>
-                    </div>
-                </div>
-                `;
-            });
+            folderFavorites.forEach(fav => { html += renderFavoriteRowHtml(fav); });
             html += '</div>';
         }
 
@@ -446,26 +471,14 @@ function renderFoldersAndFavorites() {
             <div class="unassigned-header">
                 <div class="folder-icon" style="color: var(--text-secondary);"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-file"/></svg></div>
                 <div class="folder-info">
-                    <div class="folder-name">Unassigned Favorites</div>
-                    <div class="folder-count">${unassignedFavorites.length} favorites</div>
+                    <div class="folder-name">${escapeHtml(I18n.t('options.unassigned'))}</div>
+                    <div class="folder-count">${escapeHtml(I18n.t('options.favorites_count', { count: unassignedFavorites.length }))}</div>
                 </div>
             </div>
             <div class="folder-favorites">
         `;
 
-        unassignedFavorites.forEach(fav => {
-            html += `
-            <div class="favorite-item">
-                <div class="list-content">
-                    <div class="list-title">${fav.route} to ${escapeHtml(fav.dest)}</div>
-                    <div class="list-subtitle">${escapeHtml(fav.stopName)} (${fav.stopId})</div>
-                </div>
-                <div class="list-trailing">
-                    <button class="btn-secondary edit-fav-btn" data-id="${fav.id}">Edit</button>
-                </div>
-            </div>
-            `;
-        });
+        unassignedFavorites.forEach(fav => { html += renderFavoriteRowHtml(fav); });
 
         html += '</div></div>';
     }
@@ -474,23 +487,15 @@ function renderFoldersAndFavorites() {
 
     // Attach event listeners
     container.querySelectorAll('.folder-edit-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const folderId = btn.dataset.folderId;
-            openFolderEditor(folderId);
-        });
+        btn.addEventListener('click', () => openFolderEditor(btn.dataset.folderId));
     });
 
     container.querySelectorAll('.folder-delete-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const folderId = btn.dataset.folderId;
-            deleteFolder(folderId);
-        });
+        btn.addEventListener('click', () => deleteFolder(btn.dataset.folderId));
     });
 
     container.querySelectorAll('.edit-fav-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            handleEditFavorite(e.target.dataset.id);
-        });
+        btn.addEventListener('click', () => handleEditFavorite(btn.dataset.id));
     });
 }
 
@@ -501,28 +506,93 @@ async function handleExport() {
 }
 async function handleImport() {
     const file = elements.importFile.files[0];
-    if (!file) { alert('Please select a JSON file first'); return; }
+    if (!file) { alert(I18n.t('data.select_file')); return; }
     try {
         const data = await ImportExport.readJSONFile(file);
         await ImportExport.importData(data);
-        alert('Import successful! Reloading page...');
+        alert(I18n.t('data.import_success'));
         location.reload();
-    } catch (err) { alert('Import failed: ' + err.message); }
+    } catch (err) { alert(I18n.t('data.import_error', { message: err.message })); }
 }
+
+let ruleSearchTimer = null;
+let ruleSearchSeq = 0;
+let ruleStopsSeq = 0;
+
 function renderRules() {
     const list = document.getElementById('rulesList');
     if (!list) return;
     if (!state.rules.length) {
-        list.innerHTML = '<div class="empty-state"><p>No notification rules yet.</p><small>Create a rule to be notified when a bus is approaching.</small></div>';
+        list.innerHTML = `<div class="empty-state"><p>${escapeHtml(I18n.t('rules.empty'))}</p><small>${escapeHtml(I18n.t('rules.empty_desc'))}</small></div>`;
         return;
     }
-    list.innerHTML = state.rules.map(rule => `<div class="list-item rule-row" data-id="${escapeHtml(rule.id)}">
-        <div class="list-content"><div class="list-title">${escapeHtml(rule.name)}</div>
-        <div class="list-subtitle">${escapeHtml(rule.route || '')} · ${escapeHtml(rule.stopName || rule.stopId || '')} · ETA ≤ ${Number(rule.thresholdMinutes)} min · ${rule.enabled ? 'Enabled' : 'Paused'}</div></div>
-        <div class="list-trailing"><button class="btn-secondary rule-toggle" data-id="${escapeHtml(rule.id)}">${rule.enabled ? 'Pause' : 'Enable'}</button> <button class="btn-danger rule-delete" data-id="${escapeHtml(rule.id)}">Delete</button></div>
-    </div>`).join('');
+    list.innerHTML = state.rules.map(rule => {
+        const statusText = rule.enabled ? I18n.t('rules.enabled') : I18n.t('rules.paused');
+        const toggleText = rule.enabled ? I18n.t('rules.pause') : I18n.t('rules.enable');
+        const etaText = rule.thresholdMinutes != null
+            ? I18n.t('rules.eta_within', { min: Number(rule.thresholdMinutes) })
+            : '';
+        return `<div class="list-item rule-row" data-id="${escapeHtml(rule.id)}">
+            <div class="list-content">
+                <div class="list-title">${providerChip(rule.provider)}${escapeHtml(rule.name)}</div>
+                <div class="list-subtitle">${escapeHtml(rule.route || '')} · ${escapeHtml(rule.stopName || rule.stopId || '')}${etaText ? ` · ${escapeHtml(etaText)}` : ''} · ${escapeHtml(statusText)}</div>
+            </div>
+            <div class="list-trailing">
+                <button class="btn-secondary rule-test" data-id="${escapeHtml(rule.id)}">${escapeHtml(I18n.t('rules.test'))}</button>
+                <button class="btn-secondary rule-edit" data-id="${escapeHtml(rule.id)}">${escapeHtml(I18n.t('rules.edit'))}</button>
+                <button class="btn-secondary rule-toggle" data-id="${escapeHtml(rule.id)}">${escapeHtml(toggleText)}</button>
+                <button class="btn-danger rule-delete" data-id="${escapeHtml(rule.id)}">${escapeHtml(I18n.t('rules.delete'))}</button>
+            </div>
+        </div>`;
+    }).join('');
+    list.querySelectorAll('.rule-test').forEach(btn => btn.onclick = () => testRuleFromOptions(btn.dataset.id));
+    list.querySelectorAll('.rule-edit').forEach(btn => btn.onclick = () => openRuleEditor(btn.dataset.id));
     list.querySelectorAll('.rule-toggle').forEach(btn => btn.onclick = () => updateRule(btn.dataset.id, r => { r.enabled = !r.enabled; }));
-    list.querySelectorAll('.rule-delete').forEach(btn => btn.onclick = () => updateRule(btn.dataset.id, null));
+    list.querySelectorAll('.rule-delete').forEach(btn => btn.onclick = () => {
+        if (confirm(I18n.t('rules.delete_confirm'))) updateRule(btn.dataset.id, null);
+    });
+}
+
+async function testRuleFromOptions(id) {
+    const rule = state.rules.find(r => r.id === id);
+    if (!rule) return;
+    chrome.runtime.sendMessage({ action: 'testRule', rule }, (response) => {
+        if (chrome.runtime.lastError || !response?.success) {
+            const msg = chrome.runtime.lastError?.message || response?.error || 'Unknown error';
+            showCustomModal({
+                title: I18n.t('rules.test_result_title'),
+                message: escapeHtml(I18n.t('options.test_failed', { message: msg })),
+                confirmText: I18n.t('modal.confirm')
+            });
+            return;
+        }
+        const statusLine = response.shouldTrigger
+            ? `<strong>${escapeHtml(I18n.t('rules.test_triggered'))}</strong>`
+            : `<strong>${escapeHtml(I18n.t('rules.test_not_triggered'))}</strong>`;
+        const schedLine = escapeHtml(response.withinSchedule ? I18n.t('rules.test_schedule_on') : I18n.t('rules.test_schedule_off'));
+        const etaLine = response.context?.eta?.next != null
+            ? escapeHtml(I18n.t('rules.test_eta_line', { min: response.context.eta.next, time: response.context.eta.time || '--:--' }))
+            : escapeHtml(I18n.t('rules.test_no_eta'));
+
+        showCustomModal({
+            title: I18n.t('rules.test_result_title'),
+            message: `${statusLine}<br><br>${etaLine}<br>${schedLine}`,
+            confirmText: I18n.t('rules.send_preview'),
+            cancelText: I18n.t('modal.cancel'),
+            onConfirm: () => {
+                chrome.runtime.sendMessage({ action: 'testRule', rule, sendPreviewNotification: true }, (previewRes) => {
+                    if (chrome.runtime.lastError || !previewRes?.success) {
+                        const msg = chrome.runtime.lastError?.message || previewRes?.error || 'Unknown error';
+                        showCustomModal({
+                            title: I18n.t('rules.test_result_title'),
+                            message: escapeHtml(I18n.t('options.test_failed', { message: msg })),
+                            confirmText: I18n.t('modal.confirm')
+                        });
+                    }
+                });
+            }
+        });
+    });
 }
 
 async function updateRule(id, edit) {
@@ -535,78 +605,177 @@ async function updateRule(id, edit) {
     renderRules();
 }
 
+function formatVariantOption(v) {
+    const prov = String(v._provider || '').toUpperCase();
+    const reg = v._provider === 'gmb' && v.region ? ` [${regionLabel(v.region)}]` : '';
+    const note = localized(v.note_tc, v.note_en);
+    return `${prov}${reg} · ${localized(v.orig_tc, v.orig_en)} → ${localized(v.dest_tc, v.dest_en)}${note ? ` (${note})` : ''}`;
+}
+
 function setupRuleEvents() {
     const modal = document.getElementById('ruleEditor');
     modal.querySelector('.modal-header .close-btn').onclick = () => modal.classList.add('hidden');
     modal.addEventListener('click', e => { if (e.target === modal) modal.classList.add('hidden'); });
     const routeInput = document.getElementById('routeSearchInput');
-    routeInput.addEventListener('input', async e => {
+    routeInput.addEventListener('input', e => {
         const results = document.getElementById('routeResults');
         const q = e.target.value.trim();
+        clearTimeout(ruleSearchTimer);
+        ruleSearchSeq++;
         results.innerHTML = '';
         if (!q) { results.classList.add('hidden'); return; }
-        try {
-            const hits = (await API.searchRoutes(q)).slice(0, 12);
-            results.innerHTML = hits.map(h => `<button type="button" class="list-item rule-route-hit" data-route="${escapeHtml(h.route)}">${escapeHtml(h.route)} <small>${h.providers.join(' · ').toUpperCase()}</small></button>`).join('');
-            results.classList.remove('hidden');
-            results.querySelectorAll('.rule-route-hit').forEach(btn => btn.onclick = async () => {
-                try {
-                    const variants = await API.getRouteVariants(btn.dataset.route);
-                    modal._variants = variants;
-                    const select = document.getElementById('routeDirectionSelect');
-                    select.innerHTML = variants.map((v,i) => `<option value="${i}">${v._provider.toUpperCase()} · ${escapeHtml(v.orig_en)} → ${escapeHtml(v.dest_en)}</option>`).join('');
-                    document.getElementById('route-dir-selection').classList.toggle('hidden', !variants.length);
-                    routeInput.value = btn.dataset.route;
-                    results.innerHTML = ''; results.classList.add('hidden');
-                    await loadRuleStops();
-                } catch (error) { results.textContent = `Could not load route: ${error.message}`; }
-            });
-        } catch (error) { results.textContent = `Search failed: ${error.message}`; results.classList.remove('hidden'); }
+        const seq = ruleSearchSeq;
+        ruleSearchTimer = setTimeout(async () => {
+            try {
+                const hits = (await API.searchRoutes(q)).slice(0, 15);
+                if (seq !== ruleSearchSeq) return;
+                results.innerHTML = hits.map(h => `<button type="button" class="list-item rule-route-hit" data-route="${escapeHtml(h.route)}">${escapeHtml(h.route)} <small>${h.providers.map(p => escapeHtml(p.toUpperCase())).join(' · ')}</small></button>`).join('');
+                results.classList.toggle('hidden', !hits.length);
+                results.querySelectorAll('.rule-route-hit').forEach(btn => btn.onclick = async () => {
+                    try {
+                        const variants = await API.getRouteVariants(btn.dataset.route);
+                        modal._variants = variants;
+                        const select = document.getElementById('routeDirectionSelect');
+                        select.innerHTML = variants.map((v, i) => `<option value="${i}">${escapeHtml(formatVariantOption(v))}</option>`).join('');
+                        document.getElementById('route-dir-selection').classList.toggle('hidden', !variants.length);
+                        routeInput.value = btn.dataset.route;
+                        results.innerHTML = '';
+                        results.classList.add('hidden');
+                        await loadRuleStops();
+                    } catch (error) {
+                        results.textContent = `Could not load route: ${error.message}`;
+                        results.classList.remove('hidden');
+                    }
+                });
+            } catch (error) {
+                if (seq !== ruleSearchSeq) return;
+                results.textContent = `Search failed: ${error.message}`;
+                results.classList.remove('hidden');
+            }
+        }, 150);
     });
-    document.getElementById('routeDirectionSelect').addEventListener('change', loadRuleStops);
+    document.getElementById('routeDirectionSelect').addEventListener('change', () => loadRuleStops());
     document.getElementById('finishStepBtn').onclick = saveRule;
-    document.getElementById('nextStepBtn').onclick = () => setWizardStep(Number(document.querySelector('.wizard-step:not(.hidden)')?.id.split('-')[1]) + 1);
-    document.getElementById('prevStepBtn').onclick = () => setWizardStep(1);
+    document.getElementById('nextStepBtn').onclick = () => {
+        const cur = Number(document.querySelector('.wizard-step:not(.hidden)')?.id.split('-')[1]) || 1;
+        setWizardStep(cur + 1);
+    };
+    document.getElementById('prevStepBtn').onclick = () => {
+        const cur = Number(document.querySelector('.wizard-step:not(.hidden)')?.id.split('-')[1]) || 2;
+        setWizardStep(cur - 1);
+    };
 }
+
 function setWizardStep(step) {
     const modal = document.getElementById('ruleEditor');
     step = Math.max(1, Math.min(3, step));
-    modal.querySelectorAll('.wizard-step').forEach((el,i) => el.classList.toggle('hidden', i !== step-1));
-    modal.querySelectorAll('.wizard-progress .step').forEach((el,i) => el.classList.toggle('active', i === step-1));
+    modal.querySelectorAll('.wizard-step').forEach((el, i) => el.classList.toggle('hidden', i !== step - 1));
+    modal.querySelectorAll('.wizard-progress .step').forEach((el, i) => el.classList.toggle('active', i === step - 1));
     document.getElementById('prevStepBtn').classList.toggle('hidden', step === 1);
     document.getElementById('nextStepBtn').classList.toggle('hidden', step === 3);
     document.getElementById('finishStepBtn').classList.toggle('hidden', step !== 3);
-    document.getElementById('finishStepBtn').disabled = document.getElementById('routeStopSelect').options.length === 0;
+    document.getElementById('finishStepBtn').disabled = document.getElementById('routeStopSelect').options.length === 0 || document.getElementById('routeStopSelect').disabled;
 }
 
-async function loadRuleStops() {
+async function loadRuleStops(selectedStopId = null) {
+    const seq = ++ruleStopsSeq;
     const modal = document.getElementById('ruleEditor');
     const variant = modal._variants?.[Number(document.getElementById('routeDirectionSelect').value)];
     const select = document.getElementById('routeStopSelect');
-    if (!variant) { select.innerHTML = ''; select.disabled = true; return; }
+    if (!variant) {
+        select.innerHTML = '';
+        select.disabled = true;
+        document.getElementById('nextStepBtn').disabled = true;
+        document.getElementById('finishStepBtn').disabled = true;
+        return;
+    }
+    select.innerHTML = `<option value="">${escapeHtml(I18n.t('wizard.loading_stops'))}</option>`;
+    select.disabled = true;
+    document.getElementById('nextStepBtn').disabled = true;
+    document.getElementById('finishStepBtn').disabled = true;
+
     const stops = await API.getRouteStops(variant);
+    if (seq !== ruleStopsSeq) return;
     modal._stops = stops;
-    select.innerHTML = stops.map((stop,i) => `<option value="${i}">${escapeHtml(stop.name_en)} · ${escapeHtml(stop.name_tc)}</option>`).join('');
+    select.innerHTML = stops.map((stop, i) => `<option value="${i}">${escapeHtml(localized(stop.name_tc, stop.name_en))} · ${escapeHtml(localized(stop.name_en, stop.name_tc))}</option>`).join('');
+    if (selectedStopId != null) {
+        const matchIdx = stops.findIndex(s => String(s.id) === String(selectedStopId));
+        if (matchIdx >= 0) select.value = String(matchIdx);
+    }
     select.disabled = !stops.length;
     document.getElementById('nextStepBtn').disabled = !stops.length;
     document.getElementById('finishStepBtn').disabled = !stops.length;
 }
 
-function openRuleEditor() {
+async function openRuleEditor(ruleId = null) {
     const modal = document.getElementById('ruleEditor');
+    const existing = ruleId ? state.rules.find(r => r.id === ruleId) : null;
+    modal._editingRuleId = existing ? existing.id : null;
     modal._variants = [];
     modal._stops = [];
     modal.classList.remove('hidden');
-    document.getElementById('routeSearchInput').value = '';
+
+    document.getElementById('wizardTitle').textContent = I18n.t(existing ? 'wizard.edit_title' : 'wizard.new_title');
+    document.getElementById('finishStepBtn').textContent = I18n.t(existing ? 'wizard.save' : 'wizard.create');
     document.getElementById('routeResults').innerHTML = '';
     document.getElementById('routeResults').classList.add('hidden');
-    document.getElementById('route-dir-selection').classList.add('hidden');
     document.getElementById('routeStopSelect').innerHTML = '';
     document.getElementById('routeStopSelect').disabled = true;
     document.getElementById('nextStepBtn').disabled = true;
-    document.getElementById('finalRuleName').value = '';
-    document.getElementById('triggerMinutes').value = '5';
-    setWizardStep(1);
+
+    const msgInput = document.getElementById('customRuleMessage');
+    if (existing) {
+        document.getElementById('routeSearchInput').value = existing.route || '';
+        document.getElementById('finalRuleName').value = existing.name || '';
+        if (msgInput) {
+            const firstNotif = existing.actions?.find(a => a.type === 'notification');
+            msgInput.value = firstNotif?.message || '';
+        }
+        const threshold = existing.thresholdMinutes ?? 5;
+        if (threshold === 1) {
+            document.getElementById('trig-arrive').checked = true;
+            document.getElementById('triggerMinutes').value = '1';
+        } else {
+            document.getElementById('trig-eta').checked = true;
+            document.getElementById('triggerMinutes').value = String(threshold);
+        }
+        document.getElementById('startTime').value = existing.schedule?.startTime || '00:00';
+        document.getElementById('endTime').value = existing.schedule?.endTime || '23:59';
+        const days = new Set(existing.schedule?.days || [0, 1, 2, 3, 4, 5, 6]);
+        document.querySelectorAll('#step-3 .days-selector input').forEach(cb => {
+            cb.checked = days.has(Number(cb.value));
+        });
+        setWizardStep(1);
+        if (existing.route) {
+            try {
+                const variants = await API.getRouteVariants(existing.route);
+                modal._variants = variants;
+                const dirSelect = document.getElementById('routeDirectionSelect');
+                dirSelect.innerHTML = variants.map((v, i) => `<option value="${i}">${escapeHtml(formatVariantOption(v))}</option>`).join('');
+                const matchIdx = variants.findIndex(v =>
+                    v._provider === existing.provider &&
+                    String(v.dir) === String(existing.dir) &&
+                    (!existing.route_id || String(v.route_id) === String(existing.route_id))
+                );
+                if (matchIdx >= 0) dirSelect.value = String(matchIdx);
+                document.getElementById('route-dir-selection').classList.toggle('hidden', !variants.length);
+                await loadRuleStops(existing.stopId);
+            } catch (_) {
+                document.getElementById('route-dir-selection').classList.add('hidden');
+            }
+        }
+    } else {
+        document.getElementById('routeSearchInput').value = '';
+        document.getElementById('route-dir-selection').classList.add('hidden');
+        document.getElementById('finalRuleName').value = '';
+        if (msgInput) msgInput.value = '';
+        document.getElementById('trig-eta').checked = true;
+        document.getElementById('triggerMinutes').value = '5';
+        document.getElementById('startTime').value = '00:00';
+        document.getElementById('endTime').value = '23:59';
+        document.querySelectorAll('#step-3 .days-selector input').forEach(cb => { cb.checked = true; });
+        setWizardStep(1);
+    }
 }
 
 async function saveRule() {
@@ -614,31 +783,82 @@ async function saveRule() {
     const variant = modal._variants?.[Number(document.getElementById('routeDirectionSelect').value)];
     const stop = modal._stops?.[Number(document.getElementById('routeStopSelect').value)];
     if (!variant || !stop) return;
-    const thresholdMinutes = document.querySelector('input[name="triggerType"]:checked')?.value === 'arriving' ? 1 : Number(document.getElementById('triggerMinutes').value);
+    const thresholdMinutes = document.querySelector('input[name="triggerType"]:checked')?.value === 'arriving'
+        ? 1
+        : Number(document.getElementById('triggerMinutes').value);
+    const startTime = document.getElementById('startTime').value;
+    const endTime = document.getElementById('endTime').value;
     const days = [...document.querySelectorAll('#step-3 .days-selector input:checked')].map(input => Number(input.value));
-    if (!days.length || document.getElementById('startTime').value > document.getElementById('endTime').value) { alert('Choose at least one day and a valid time range.'); return; }
-    const name = document.getElementById('finalRuleName').value.trim() || `${variant.route} at ${stop.name_en}`;
-    const rule = { id: crypto.randomUUID(), name, type: 'conditional', mode: 'visual', enabled: true,
-        provider: variant._provider, route: variant.route, dir: variant.dir, service_type: variant.service_type,
-        route_id: variant.route_id, region: variant.region, stopId: stop.id, stopName: stop.name_en,
-        thresholdMinutes, schedule: { days, startTime: document.getElementById('startTime').value, endTime: document.getElementById('endTime').value }, conditions: { operator: 'AND', rules: [{ field: 'eta', target: 'next_bus', operator: '<=', value: thresholdMinutes }] },
-        actions: [{ type: 'notification', title: `${variant.route} bus approaching`, message: `{{eta.next}} min at ${stop.name_en}`, sound: true }],
-        createdAt: new Date().toISOString() };
+    if (!days.length || !startTime || !endTime) {
+        alert(I18n.t('wizard.invalid_schedule'));
+        return;
+    }
+    const stopDisplay = localized(stop.name_tc, stop.name_en);
+    const name = document.getElementById('finalRuleName').value.trim() || `${variant.route} at ${stopDisplay}`;
+    const customMsg = (document.getElementById('customRuleMessage')?.value || '').trim();
+    const message = customMsg || `{{eta.next}} min at {{stopName}}`;
+    const editingId = modal._editingRuleId;
+    const prev = editingId ? state.rules.find(r => r.id === editingId) : null;
+
+    const rule = {
+        id: prev ? prev.id : crypto.randomUUID(),
+        name,
+        type: 'conditional',
+        mode: 'visual',
+        enabled: prev ? prev.enabled : true,
+        provider: variant._provider,
+        route: variant.route,
+        dir: variant.dir,
+        service_type: variant.service_type,
+        ...(variant.service_types ? { service_types: variant.service_types } : {}),
+        route_id: variant.route_id,
+        region: variant.region,
+        stopId: stop.id,
+        stopSeq: stop.seq,
+        stopName: stopDisplay,
+        thresholdMinutes,
+        schedule: { days, startTime, endTime },
+        conditions: { operator: 'AND', rules: [{ field: 'eta', target: 'next_bus', operator: '<=', value: thresholdMinutes }] },
+        actions: [{ type: 'notification', title: `${variant.route} bus approaching`, message, sound: true }],
+        createdAt: prev?.createdAt || new Date().toISOString(),
+        ...(prev?.lastTriggered ? { lastTriggered: prev.lastTriggered } : {}),
+        ...(prev?.triggerCount ? { triggerCount: prev.triggerCount } : {}),
+        updatedAt: new Date().toISOString()
+    };
+
     const validation = RuleEngine.validateRule(rule);
     if (!validation.valid) { alert(validation.errors.join('\n')); return; }
-    state.rules.push(rule);
+
+    if (prev) {
+        const idx = state.rules.findIndex(r => r.id === prev.id);
+        state.rules[idx] = rule;
+    } else {
+        state.rules.push(rule);
+    }
     await Storage.saveRules(state.rules);
+    modal._editingRuleId = null;
     modal.classList.add('hidden');
     renderRules();
 }
 
 async function handleClearAll() {
-    const check = prompt("Type 'DELETE' to confirm clearing all data.");
-    if (check === 'DELETE') { await chrome.storage.local.clear(); await chrome.storage.sync.clear(); await chrome.storage.local.set({ settings: Storage.getDefaultSettings() }); alert('All data cleared.'); location.reload(); }
+    const check = prompt(I18n.t('data.clear_confirm'));
+    if (check === 'DELETE') {
+        await chrome.storage.local.clear();
+        await chrome.storage.sync.clear();
+        await chrome.storage.local.set({ settings: Storage.getDefaultSettings() });
+        alert(I18n.t('data.clear_success'));
+        location.reload();
+    }
 }
 
 async function handleTestNotification() {
-    // Send a test notification
+    const statusEl = document.getElementById('testNotificationStatus');
+    if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.classList.remove('error');
+    }
+
     const testAction = {
         type: 'notification',
         title: 'EasyETA Test Notification',
@@ -646,7 +866,7 @@ async function handleTestNotification() {
         sound: true,
         priority: 'normal'
     };
-    
+
     const testContext = {
         currentTime: {
             hour: new Date().getHours(),
@@ -654,18 +874,27 @@ async function handleTestNotification() {
             day: new Date().getDay()
         }
     };
-    
-    // Call the background script to show the notification
+
     chrome.runtime.sendMessage({
         action: 'testNotification',
         notificationAction: testAction,
         context: testContext
+    }, (response) => {
+        if (!statusEl) return;
+        if (chrome.runtime.lastError || !response?.success) {
+            const msg = chrome.runtime.lastError?.message || response?.error || 'Unknown error';
+            statusEl.textContent = I18n.t('options.test_failed', { message: msg });
+            statusEl.classList.add('error');
+        } else {
+            statusEl.textContent = I18n.t('options.test_sent');
+            setTimeout(() => { statusEl.textContent = ''; }, 4000);
+        }
     });
 }
 
 async function updateStorageInfo() {
     const bytes = await new Promise(resolve => chrome.storage.local.getBytesInUse(null, resolve));
-    elements.storageInfo.textContent = `${(bytes / 1024).toFixed(2)} KB used by EasyETA`;
+    elements.storageInfo.textContent = I18n.t('options.storage_used', { size: (bytes / 1024).toFixed(2) });
 }
 function escapeHtml(text) { if (text == null) return ''; return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;"); }
 
@@ -679,37 +908,44 @@ async function handleEditFavorite(id) {
     const fav = state.favorites.find(f => f.id === id);
     if (!fav) return;
 
-    // Create modal HTML
     const folderOptions = state.folders.map(folder =>
-        `<option value="${folder.id}" ${fav.folder === folder.id ? 'selected' : ''}>${escapeHtml(folder.name)}</option>`
+        `<option value="${escapeHtml(folder.id)}" ${fav.folder === folder.id ? 'selected' : ''}>${escapeHtml(folder.name)}</option>`
     ).join('');
+    const dest = favDisplayDest(fav);
+    const stop = favDisplayStop(fav);
+    const routeTitle = dest ? `${fav.route} → ${dest}` : fav.route;
 
     const modalHtml = `
         <div id="favoriteModal" class="modal" style="display: flex;">
             <div class="modal-content" style="max-width: 400px;">
                 <div class="modal-header">
-                    <h3 class="modal-title">Edit Favorite</h3>
+                    <h3 class="modal-title">${escapeHtml(I18n.t('options.edit_favorite'))}</h3>
                     <button class="close-btn" id="favoriteCloseBtn">&times;</button>
                 </div>
                 <div class="modal-body">
                     <div class="favorite-info" style="margin-bottom: 20px; padding: 15px; background: rgba(0,0,0,0.05); border-radius: 8px;">
-                        <div style="font-weight: 600; margin-bottom: 5px;">${fav.route} to ${escapeHtml(fav.dest)}</div>
-                        <div style="color: var(--text-secondary); font-size: 14px;">${escapeHtml(fav.stopName)}</div>
+                        <div style="font-weight: 600; margin-bottom: 5px;">${providerChip(fav.provider)}${escapeHtml(routeTitle)}</div>
+                        <div style="color: var(--text-secondary); font-size: 14px;">${escapeHtml(stop)}</div>
+                    </div>
+
+                    <div class="form-group" style="margin-bottom: 14px;">
+                        <label for="favoriteNicknameInput" style="display: block; margin-bottom: 8px; font-weight: 500;">${escapeHtml(I18n.t('fav.nickname'))}</label>
+                        <input type="text" id="favoriteNicknameInput" class="form-input" maxlength="40" value="${escapeHtml(fav.nickname || '')}" placeholder="${escapeHtml(I18n.t('fav.nickname_placeholder'))}" style="width: 100%;">
                     </div>
 
                     <div class="form-group">
-                        <label for="favoriteFolderSelect" style="display: block; margin-bottom: 8px; font-weight: 500;">Folder:</label>
+                        <label for="favoriteFolderSelect" style="display: block; margin-bottom: 8px; font-weight: 500;">${escapeHtml(I18n.t('options.folder'))}</label>
                         <select id="favoriteFolderSelect" class="form-select" style="width: 100%;">
-                            <option value="" ${!fav.folder ? 'selected' : ''}>No Folder</option>
+                            <option value="" ${!fav.folder ? 'selected' : ''}>${escapeHtml(I18n.t('options.no_folder'))}</option>
                             ${folderOptions}
                         </select>
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn-danger" id="favoriteDeleteBtn">Remove Favorite</button>
+                    <button class="btn-danger" id="favoriteDeleteBtn">${escapeHtml(I18n.t('options.remove_favorite'))}</button>
                     <div style="flex: 1;"></div>
-                    <button class="btn-secondary" id="favoriteCancelBtn">Cancel</button>
-                    <button class="btn-primary" id="favoriteSaveBtn">Save Changes</button>
+                    <button class="btn-secondary" id="favoriteCancelBtn">${escapeHtml(I18n.t('options.cancel'))}</button>
+                    <button class="btn-primary" id="favoriteSaveBtn">${escapeHtml(I18n.t('options.save_changes'))}</button>
                 </div>
             </div>
         </div>
@@ -724,26 +960,26 @@ async function handleEditFavorite(id) {
 
     document.getElementById('favoriteSaveBtn').addEventListener('click', async () => {
         const newFolderId = document.getElementById('favoriteFolderSelect').value;
+        const nickname = document.getElementById('favoriteNicknameInput').value.trim();
         fav.folder = newFolderId || undefined;
+        fav.nickname = nickname;
         await Storage.saveFavorites(state.favorites);
         updateFolderCounts();
         renderFoldersAndFavorites();
         modal.remove();
 
-        // Notify popup to refresh
-        chrome.runtime.sendMessage({ action: 'refreshFavourites' });
+        chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
     });
 
     document.getElementById('favoriteDeleteBtn').addEventListener('click', async () => {
-        if (confirm('Remove this favorite stop?')) {
+        if (confirm(I18n.t('options.remove_favorite') + '?')) {
             state.favorites = state.favorites.filter(f => f.id !== id);
             await Storage.saveFavorites(state.favorites);
             updateFolderCounts();
             renderFoldersAndFavorites();
             modal.remove();
 
-            // Notify popup to refresh
-            chrome.runtime.sendMessage({ action: 'refreshFavourites' });
+            chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
         }
     });
 
@@ -1179,12 +1415,12 @@ async function saveUpdatedFolder(id, name, color, timeslot) {
         closeFolderEditor();
         
         // Notify popup to refresh folders
-        chrome.runtime.sendMessage({ action: 'refreshFolders' });
+        chrome.runtime.sendMessage({ action: 'refreshFolders' }).catch(() => {});
     }
 }
 
 async function deleteFolder(id) {
-    if (confirm('Delete this folder? Favorites in this folder will be moved to "No Folder".')) {
+    if (confirm(I18n.t('folder.delete_confirm'))) {
         // Remove the folder
         state.folders = state.folders.filter(f => f.id !== id);
         
@@ -1200,7 +1436,7 @@ async function deleteFolder(id) {
         renderFoldersAndFavorites();
         
         // Notify popup to refresh folders
-        chrome.runtime.sendMessage({ action: 'refreshFolders' });
+        chrome.runtime.sendMessage({ action: 'refreshFolders' }).catch(() => {});
     }
 }
 
@@ -1209,18 +1445,18 @@ function manageFolderPriority() {
     const sortedFolders = [...state.folders].sort((a, b) => (a.priority || 0) - (b.priority || 0));
     
     const folderItems = sortedFolders.map(folder => `
-        <div class="priority-item" data-folder-id="${folder.id}" draggable="true" style="background: linear-gradient(135deg, ${folder.color}15, ${folder.color}08); border-left: 4px solid ${folder.color};">
+        <div class="priority-item" data-folder-id="${escapeHtml(folder.id)}" draggable="true" style="background: linear-gradient(135deg, ${folder.color}15, ${folder.color}08); border-left: 4px solid ${folder.color};">
             <div class="priority-drag-handle">⋮⋮</div>
             <div class="priority-content">
                 <div class="priority-icon" style="color: ${folder.color};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
                 <div class="priority-info">
                     <div class="priority-name">${escapeHtml(folder.name)}</div>
-                    <div class="priority-count">${folder.favoritesCount || 0} favorites</div>
+                    <div class="priority-count">${escapeHtml(I18n.t('options.favorites_count', { count: folder.favoritesCount || 0 }))}</div>
                 </div>
             </div>
             <div class="priority-controls">
-                <button class="priority-btn priority-up" ${folder.priority === 1 ? 'disabled' : ''}><svg class="icon icon-sm" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-up"/></svg></button>
-                <button class="priority-btn priority-down" ${folder.priority === sortedFolders.length ? 'disabled' : ''}><svg class="icon icon-sm" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-down"/></svg></button>
+                <button type="button" class="priority-btn priority-up" ${folder.priority === 1 ? 'disabled' : ''}><svg class="icon icon-sm" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-up"/></svg></button>
+                <button type="button" class="priority-btn priority-down" ${folder.priority === sortedFolders.length ? 'disabled' : ''}><svg class="icon icon-sm" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-down"/></svg></button>
             </div>
         </div>
     `).join('');
@@ -1229,20 +1465,20 @@ function manageFolderPriority() {
         <div id="priorityModal" class="modal" style="display: flex;">
             <div class="modal-content" style="max-width: 500px;">
                 <div class="modal-header">
-                    <h3 class="modal-title">Folder Priority Order</h3>
+                    <h3 class="modal-title">${escapeHtml(I18n.t('folder.priority_title'))}</h3>
                     <button class="close-btn" id="priorityCloseBtn">&times;</button>
                 </div>
                 <div class="modal-body">
                     <p style="margin-bottom: 16px; color: var(--text-secondary); font-size: 14px;">
-                        Drag or use arrows to reorder folders. Higher priority folders appear first when <strong>timeslots</strong> overlap.
+                        ${escapeHtml(I18n.t('folder.priority_help'))}
                     </p>
                     <div id="priorityList" class="priority-list">
                         ${folderItems}
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn-secondary" id="priorityCancelBtn">Cancel</button>
-                    <button class="btn-primary" id="prioritySaveBtn">Save Order</button>
+                    <button class="btn-secondary" id="priorityCancelBtn">${escapeHtml(I18n.t('options.cancel'))}</button>
+                    <button class="btn-primary" id="prioritySaveBtn">${escapeHtml(I18n.t('options.save'))}</button>
                 </div>
             </div>
         </div>
@@ -1270,34 +1506,35 @@ function manageFolderPriority() {
         renderFoldersAndFavorites();
         
         // Notify popup to refresh folders
-        chrome.runtime.sendMessage({ action: 'refreshFolders' });
+        chrome.runtime.sendMessage({ action: 'refreshFolders' }).catch(() => {});
         
         modal.remove();
         
         showCustomModal({
-            title: 'Priority Updated',
-            message: 'Folder priority order has been saved.',
-            confirmText: 'OK'
+            title: I18n.t('folder.priority_updated'),
+            message: I18n.t('folder.priority_saved'),
+            confirmText: I18n.t('modal.confirm')
         });
     });
     
-    // Up/Down button handlers
+    // Up/Down button handlers (use closest so clicks on child SVG/path still work)
     modal.addEventListener('click', (e) => {
-        if (e.target.classList.contains('priority-up') || e.target.classList.contains('priority-down')) {
-            const item = e.target.closest('.priority-item');
+        const upBtn = e.target.closest('.priority-up');
+        const downBtn = e.target.closest('.priority-down');
+        if (upBtn || downBtn) {
+            const btn = upBtn || downBtn;
+            if (btn.disabled) return;
+            const item = btn.closest('.priority-item');
             const list = document.getElementById('priorityList');
             const items = Array.from(list.children);
             const currentIndex = items.indexOf(item);
             
-            if (e.target.classList.contains('priority-up') && currentIndex > 0) {
-                // Move up
+            if (upBtn && currentIndex > 0) {
                 list.insertBefore(item, items[currentIndex - 1]);
-            } else if (e.target.classList.contains('priority-down') && currentIndex < items.length - 1) {
-                // Move down
+            } else if (downBtn && currentIndex < items.length - 1) {
                 list.insertBefore(items[currentIndex + 1], item);
             }
             
-            // Update button states
             updatePriorityButtons();
         }
     });
@@ -1370,6 +1607,7 @@ function manageFolderPriority() {
             downBtn.disabled = index === items.length - 1;
         });
     }
+    updatePriorityButtons();
 }
 
 // --- LANGUAGE SWITCHING ---
@@ -1384,6 +1622,8 @@ function setupLanguageSwitcher() {
         await I18n.setLang(select.value);
         applyI18nToDocument();
         renderFoldersAndFavorites();
+        renderRules();
+        updateStorageInfo();
     });
 
     I18n.onChange(() => {
@@ -1392,56 +1632,46 @@ function setupLanguageSwitcher() {
 }
 
 function applyI18nToDocument() {
-        I18n.applyToDocument();
+    I18n.applyToDocument();
 
-        // Re-translate nav tabs
-        document.querySelectorAll('.nav-tab .nav-label').forEach(el => {
-            const tabKey = el.textContent.trim().toLowerCase();
-            if (tabKey === 'favorites' || tabKey === '最愛') el.textContent = I18n.t('options.favorites');
-            else if (tabKey === 'settings' || tabKey === '設定') el.textContent = I18n.t('options.settings');
-            else if (tabKey === 'data' || tabKey === '數據') el.textContent = I18n.t('options.data');
-            else if (tabKey === 'about' || tabKey === '關於') el.textContent = I18n.t('options.about');
-        });
-
-        // Section headers
-        document.querySelectorAll('.section-header .section-title').forEach(el => {
-            const text = el.textContent.trim();
-            if (text === 'Folders & Favorites' || text === '資料夾與最愛') el.textContent = I18n.t('options.folders_favorites');
-            else if (text === 'App Settings' || text === '應用程式設定') el.textContent = I18n.t('options.app_settings');
-            else if (text === 'Backup & Restore' || text === '備份與還原') el.textContent = I18n.t('options.backup_restore');
-            else if (text === 'Danger Zone' || text === '危險區域') el.textContent = I18n.t('options.danger_zone');
-            else if (text === 'Storage Usage' || text === '儲存空間使用量') el.textContent = I18n.t('options.storage_usage');
-        });
-
-        // Action buttons
-        const btnMap = {
-            'manageFolderPriorityBtn': 'options.priority_order',
-            'addFolderBtn': 'options.add_folder',
-            'addFavouriteBtn': 'options.add_favourite',
-            'exportAllBtn': 'options.export_json',
-            'importBtn': 'options.import',
-            'clearAllBtn': 'options.clear_everything',
-            'testNotificationBtn': 'options.test'
-        };
-        for (const [id, key] of Object.entries(btnMap)) {
-            const el = document.getElementById(id);
-            if (el) el.textContent = I18n.t(key);
-        }
-
-        // Unassigned header
-        document.querySelectorAll('.unassigned-header .folder-name').forEach(el => {
-            el.textContent = I18n.t('options.unassigned');
-        });
-
-        // Empty state
-        document.querySelectorAll('.empty-state p').forEach(el => {
-            el.textContent = I18n.t('options.no_folders');
-        });
-        document.querySelectorAll('.empty-state small').forEach(el => {
-            el.textContent = I18n.t('options.no_folders_desc');
-        });
-
-        // No Folder option in edit modal
-        const noFolderOption = document.querySelector('#favoriteFolderSelect option[value=""]');
-        if (noFolderOption) noFolderOption.textContent = I18n.t('options.no_folder');
+    // Action buttons
+    const btnMap = {
+        'manageFolderPriorityBtn': 'options.priority_order',
+        'addFolderBtn': 'options.add_folder',
+        'addFavouriteBtn': 'options.add_favourite',
+        'addRuleBtn': 'rules.add',
+        'exportAllBtn': 'options.export_json',
+        'importBtn': 'options.import',
+        'clearAllBtn': 'options.clear_everything',
+        'testNotificationBtn': 'options.test'
+    };
+    for (const [id, key] of Object.entries(btnMap)) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = I18n.t(key);
     }
+
+    // Trigger minutes dropdown labels
+    const trigMin = document.getElementById('triggerMinutes');
+    if (trigMin) {
+        Array.from(trigMin.options).forEach(opt => {
+            opt.textContent = I18n.t('wizard.min_option', { min: opt.value });
+        });
+    }
+
+    // Unassigned header
+    document.querySelectorAll('.unassigned-header .folder-name').forEach(el => {
+        el.textContent = I18n.t('options.unassigned');
+    });
+
+    // Empty state strictly scoped to folders/favorites (do not clobber #rulesList)
+    document.querySelectorAll('#foldersAndFavoritesList .empty-state p').forEach(el => {
+        el.textContent = I18n.t('options.no_folders');
+    });
+    document.querySelectorAll('#foldersAndFavoritesList .empty-state small').forEach(el => {
+        el.textContent = I18n.t('options.no_folders_desc');
+    });
+
+    // No Folder option in edit modal
+    const noFolderOption = document.querySelector('#favoriteFolderSelect option[value=""]');
+    if (noFolderOption) noFolderOption.textContent = I18n.t('options.no_folder');
+}

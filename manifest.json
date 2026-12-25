@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "EasyETA_HK",
+  "name": "__MSG_appName__",
   "version": "1.2.0",
-  "description": "Smart Hong Kong public transport ETA checker with advanced rule programming and notifications",
+  "description": "__MSG_appDesc__",
   "default_locale": "en",
   
   "action": {
@@ -15,6 +15,10 @@
     }
   },
 
+  "side_panel": {
+    "default_path": "popup/popup.html"
+  },
+
   "background": {
     "service_worker": "background/service-worker.js"
   },
@@ -22,7 +26,8 @@
   "permissions": [
     "storage",
     "alarms",
-    "notifications"
+    "notifications",
+    "sidePanel"
   ],
 
   "host_permissions": [

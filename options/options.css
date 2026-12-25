@@ -1822,3 +1822,58 @@ body.dark-mode .toggle-label-on {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-secondary);
 }
+
+/* ===== Provider Chips & Rule Helpers ===== */
+.provider-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-right: 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  vertical-align: middle;
+}
+.provider-chip.kmb { background: rgba(255, 71, 71, 0.14); color: #E03131; }
+.provider-chip.ctb { background: rgba(229, 184, 0, 0.18); color: #9A7B00; }
+.provider-chip.gmb { background: rgba(23, 166, 75, 0.14); color: #17A64B; }
+.provider-chip.nlb { background: rgba(0, 137, 123, 0.14); color: #00897B; }
+body.dark-mode .provider-chip.kmb { color: #FF7B7B; }
+body.dark-mode .provider-chip.ctb { color: #FFD33D; }
+body.dark-mode .provider-chip.gmb { color: #51CF66; }
+body.dark-mode .provider-chip.nlb { color: #4DB6AC; }
+
+.days-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 4px;
+}
+.days-selector label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rule-row .list-trailing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.form-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.inline-feedback {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--success-color);
+}
+.inline-feedback.error {
+  color: var(--danger-color);
+}
