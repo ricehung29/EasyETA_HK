@@ -192,6 +192,42 @@ async function run() {
     assert.ok(gmbVars.some(v => v.region === 'HKI' && v.note_tc === '港島註釋'));
     assert.ok(gmbVars.some(v => v.region === 'NT' && v.note_tc === '新界註釋'));
 
+    // areRoutesWarm() and getInstantRouteVariants() with partial GMB cache
+    API._memo.clear();
+    assert.strictEqual(API.areRoutesWarm(), false, 'empty memo must not be warm');
+    API._memo.set('kmbRoutes', [{ route: '1A', bound: 'O', service_type: '1', orig_en: 'A', dest_en: 'B', orig_tc: '甲', dest_tc: '乙' }]);
+    API._memo.set('ctbRoutes', [{ route: '1A', orig_en: 'C', dest_en: 'D', orig_tc: '丙', dest_tc: '丁' }]);
+    API._memo.set('gmbIndex', [{ route: '1A', region: 'HKI' }, { route: '1A', region: 'NT' }]);
+    API._memo.set('nlbRoutes', [{ routeId: '99', route: '1A', routeName_c: '東 > 西', routeName_e: 'East > West' }]);
+    API._memo.set('gmbRoute:HKI:1A', [{
+        route_id: 101, route_code: '1A', description_tc: '港島註釋', description_en: 'HKI note',
+        directions: [{ route_seq: 1, orig_tc: '起', orig_en: 'O', dest_tc: '終', dest_en: 'D' }]
+    }]);
+    assert.strictEqual(API.areRoutesWarm(), true, 'all 4 indices present must report warm');
+    const instant = API.getInstantRouteVariants('1A');
+    assert.deepStrictEqual(instant.pendingGmbRegions, ['NT'], 'uncached GMB region must be reported as pending');
+    assert.ok(instant.variants.some(v => v._provider === 'kmb'));
+    assert.ok(instant.variants.some(v => v._provider === 'ctb'));
+    assert.ok(instant.variants.some(v => v._provider === 'nlb'));
+    assert.ok(instant.variants.some(v => v._provider === 'gmb' && v.region === 'HKI'));
+    assert.ok(!instant.variants.some(v => v._provider === 'gmb' && v.region === 'NT'));
+
+    // prioritySeq puts focused stop (seq 18) in the first ETA batch
+    const twentyStops = Array.from({ length: 20 }, (_, i) => ({ seq: i + 1, id: `ST${i + 1}` }));
+    const fetchedOrder = [];
+    API.getStopRouteEtas = async (stopId, _v, stopSeq) => {
+        fetchedOrder.push(stopSeq);
+        return [{ minutes: 3, time: '12:00', ts: Date.now() + 180000 }];
+    };
+    let batchCount = 0;
+    let batch1HasSeq18 = false;
+    await API.getRouteEtas({ _provider: 'ctb', route: '101', dir: 'outbound' }, twentyStops, (map) => {
+        batchCount++;
+        if (batchCount === 1 && map.has(18)) batch1HasSeq18 = true;
+    }, { prioritySeq: 18 });
+    assert.strictEqual(batch1HasSeq18, true, 'prioritySeq 18 must be delivered in batch #1');
+    assert.strictEqual(fetchedOrder.length, 20, 'all 20 stops must still be fetched');
+
     console.log('api.selftest: all checks passed');
 }
 

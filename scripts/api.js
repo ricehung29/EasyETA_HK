@@ -43,13 +43,20 @@ const API = {
         this.cache.clear();
     },
 
-    prewarm() {
-        return Promise.allSettled([
+    areRoutesWarm() {
+        return ['kmbRoutes', 'ctbRoutes', 'gmbIndex', 'nlbRoutes'].every(k => this._memo.has(k));
+    },
+
+    async prewarm() {
+        const res = await Promise.allSettled([
             this.loadKmbRoutes(),
             this.loadCtbRoutes(),
             this.loadGmbIndex(),
             this.loadNlbRoutes()
         ]);
+        // Warm KMB stop index in the background right after route tables.
+        this.getAllStops().catch(() => {});
+        return res;
     },
 
     // ---------- transport ----------
@@ -336,13 +343,8 @@ const API = {
             );
     },
 
-    // Every direction of a route code, from all operators that run it.
-    async getRouteVariants(routeCode) {
-        const rn = String(routeCode).toUpperCase();
-        const [kmb, ctb, gmbIndex, nlb] = await Promise.all([
-            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex(), this.loadNlbRoutes()
-        ]);
-        const out = [];
+    _buildStaticVariants(rn, kmb, ctb, nlb) {
+        const kmbAndCtb = [];
 
         // KMB: keep every distinct (bound, origin, destination); collapse only
         // duplicate service types sharing identical endpoints while retaining their IDs.
@@ -374,7 +376,7 @@ const API = {
                 v.note_tc = '特別班次';
                 v.note_en = 'Special';
             }
-            out.push(v);
+            kmbAndCtb.push(v);
         });
 
         // CTB: the list row describes the outbound; the inbound is its reverse.
@@ -384,50 +386,96 @@ const API = {
             if (ctbSeen.has(key)) continue;
             ctbSeen.add(key);
             const base = { _provider: 'ctb', route: c.route, service_type: '1' };
-            out.push({ ...base, dir: 'outbound', orig_tc: c.orig_tc, orig_en: c.orig_en, dest_tc: c.dest_tc, dest_en: c.dest_en });
-            out.push({ ...base, dir: 'inbound', orig_tc: c.dest_tc, orig_en: c.dest_en, dest_tc: c.orig_tc, dest_en: c.orig_en });
+            kmbAndCtb.push({ ...base, dir: 'outbound', orig_tc: c.orig_tc, orig_en: c.orig_en, dest_tc: c.dest_tc, dest_en: c.dest_en });
+            kmbAndCtb.push({ ...base, dir: 'inbound', orig_tc: c.dest_tc, orig_en: c.dest_en, dest_tc: c.orig_tc, dest_en: c.orig_en });
         }
 
-        // GMB: codes repeat across regions, so resolve each region in parallel and cache.
-        const regions = [...new Set(gmbIndex.filter(r => r.route.toUpperCase() === rn).map(r => r.region))];
-        const gmbRegionResults = await Promise.all(regions.map(async (region) => {
-            try {
-                const entries = await this._cached(`gmbRoute:${region}:${rn}`, this.staticTtl, async () => {
-                    const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route/${region}/${rn}`);
-                    return res?.data || [];
-                });
-                const regionVariants = [];
-                for (const e of entries) {
-                    for (const d of e.directions || []) {
-                        regionVariants.push({
-                            _provider: 'gmb', route: e.route_code, dir: d.route_seq,
-                            service_type: String(e.route_id), route_id: e.route_id, region,
-                            orig_tc: d.orig_tc, orig_en: d.orig_en,
-                            dest_tc: d.dest_tc, dest_en: d.dest_en,
-                            note_tc: e.description_tc || '',
-                            note_en: e.description_en || ''
-                        });
-                    }
-                }
-                return regionVariants;
-            } catch (_) {
-                return [];
-            }
-        }));
-        for (const list of gmbRegionResults) out.push(...list);
-
         // NLB: each routeId is already a single direction.
+        const nlbVariants = [];
         for (const r of nlb.filter(x => x.route && x.route.toUpperCase() === rn)) {
             const [orig_tc, dest_tc] = this._splitNlbName(r.routeName_c);
             const [orig_en, dest_en] = this._splitNlbName(r.routeName_e);
-            out.push({
+            nlbVariants.push({
                 _provider: 'nlb', route: r.route, dir: String(r.routeId),
                 service_type: String(r.routeId), route_id: String(r.routeId),
                 orig_tc, orig_en, dest_tc, dest_en
             });
         }
 
-        return out;
+        return { kmbAndCtb, nlbVariants };
+    },
+
+    _buildGmbVariants(region, entries) {
+        const regionVariants = [];
+        for (const e of entries || []) {
+            for (const d of e.directions || []) {
+                regionVariants.push({
+                    _provider: 'gmb', route: e.route_code, dir: d.route_seq,
+                    service_type: String(e.route_id), route_id: e.route_id, region,
+                    orig_tc: d.orig_tc, orig_en: d.orig_en,
+                    dest_tc: d.dest_tc, dest_en: d.dest_en,
+                    note_tc: e.description_tc || '',
+                    note_en: e.description_en || ''
+                });
+            }
+        }
+        return regionVariants;
+    },
+
+    // Synchronous lookup from warm in-memory indices; uncached GMB regions are returned for async hydration.
+    getInstantRouteVariants(routeCode) {
+        if (!this.areRoutesWarm()) return { variants: [], pendingGmbRegions: [] };
+        const rn = String(routeCode || '').trim().toUpperCase();
+        const kmb = this._memo.get('kmbRoutes') || [];
+        const ctb = this._memo.get('ctbRoutes') || [];
+        const gmbIndex = this._memo.get('gmbIndex') || [];
+        const nlb = this._memo.get('nlbRoutes') || [];
+
+        const { kmbAndCtb, nlbVariants } = this._buildStaticVariants(rn, kmb, ctb, nlb);
+        const regions = [...new Set(gmbIndex.filter(r => r.route && r.route.toUpperCase() === rn).map(r => r.region))];
+        const gmbVariants = [];
+        const pendingGmbRegions = [];
+
+        for (const region of regions) {
+            const key = `gmbRoute:${region}:${rn}`;
+            if (this._memo.has(key)) {
+                gmbVariants.push(...this._buildGmbVariants(region, this._memo.get(key) || []));
+            } else {
+                pendingGmbRegions.push(region);
+            }
+        }
+
+        return {
+            variants: [...kmbAndCtb, ...gmbVariants, ...nlbVariants],
+            pendingGmbRegions
+        };
+    },
+
+    // Every direction of a route code, from all operators that run it.
+    async getRouteVariants(routeCode) {
+        const rn = String(routeCode).toUpperCase();
+        const [kmb, ctb, gmbIndex, nlb] = await Promise.all([
+            this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex(), this.loadNlbRoutes()
+        ]);
+        const { kmbAndCtb, nlbVariants } = this._buildStaticVariants(rn, kmb, ctb, nlb);
+
+        // GMB: codes repeat across regions, so resolve each region in parallel and cache.
+        const regions = [...new Set(gmbIndex.filter(r => r.route && r.route.toUpperCase() === rn).map(r => r.region))];
+        const gmbVariants = [];
+        const gmbRegionResults = await Promise.all(regions.map(async (region) => {
+            try {
+                const entries = await this._cached(`gmbRoute:${region}:${rn}`, this.staticTtl, async () => {
+                    const res = await this.rateLimitedFetch(`${this.baseUrls.gmb}/route/${region}/${rn}`);
+                    return res?.data || [];
+                });
+                return this._buildGmbVariants(region, entries);
+            } catch (_) {
+                return [];
+            }
+        }));
+        for (const list of gmbRegionResults) gmbVariants.push(...list);
+
+        return [...kmbAndCtb, ...gmbVariants, ...nlbVariants];
     },
 
     // ---------- stops on a route ----------
@@ -623,10 +671,19 @@ const API = {
             return map;
         }
 
+        let orderedStops = stops;
+        if (options.prioritySeq != null) {
+            const target = Number(options.prioritySeq);
+            const near = stops.filter(s => Math.abs(s.seq - target) <= 4)
+                .sort((a, b) => Math.abs(a.seq - target) - Math.abs(b.seq - target));
+            const nearSet = new Set(near.map(s => s.seq));
+            orderedStops = [...near, ...stops.filter(s => !nearSet.has(s.seq))];
+        }
+
         const chunk = 10;
-        for (let i = 0; i < stops.length; i += chunk) {
+        for (let i = 0; i < orderedStops.length; i += chunk) {
             if (signal?.aborted) return map;
-            await Promise.all(stops.slice(i, i + chunk).map(async stop => {
+            await Promise.all(orderedStops.slice(i, i + chunk).map(async stop => {
                 if (signal?.aborted) return;
                 const list = await this.getStopRouteEtas(stop.id, variant, stop.seq, options);
                 if (list.length) map.set(stop.seq, list);
@@ -759,7 +816,7 @@ const API = {
             if (diffMins <= 10) status = 'soon';
         }
 
-        const time = eta.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+        const time = eta.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Hong_Kong' });
 
         let display;
         switch (format) {

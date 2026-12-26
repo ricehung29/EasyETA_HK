@@ -17,6 +17,8 @@ class App {
         this.view = 'view-home';
         this.searchMode = 'route';
         this.searchTimer = null;
+        this.searchRaf = null;
+        this.favEtaCache = new Map();
         this.refreshTimer = null;
         this.homeRefreshTimer = null;
         this.variant = null;
@@ -57,7 +59,7 @@ class App {
         }
 
         // Pre-warm static route indices after the first paint.
-        setTimeout(() => API.prewarm(), 100);
+        setTimeout(() => API.prewarm(), 30);
     }
 
     detectFluidMode() {
@@ -231,6 +233,18 @@ class App {
             : this.favorites.filter(f => f.folder === this.favTab);
     }
 
+    _getCachedFavEtas(favId) {
+        const entry = this.favEtaCache.get(favId);
+        if (!entry || Date.now() - entry.fetchedAt > 90000) return null;
+        const now = Date.now();
+        const cutoff = now - 60000;
+        return (entry.etas || [])
+            .filter(e => e.ts == null || e.ts >= cutoff)
+            .map(e => e.ts && Number.isFinite(e.ts)
+                ? { ...e, minutes: Math.round((e.ts - now) / 60000) }
+                : e);
+    }
+
     async renderFavorites() {
         const list = $('favorites-list');
         const favs = this._visibleFavorites();
@@ -254,6 +268,7 @@ class App {
             const subtitle = fav.nickname
                 ? `${destText ? `→ ${destText} · ` : ''}${stopText}`
                 : stopText;
+            const cached = this._getCachedFavEtas(fav.id);
             return `
             <div class="list-item fav-row" data-id="${escapeHtml(fav.id)}">
                 <div class="route-badge ${escapeHtml(fav.provider)}">${escapeHtml(fav.route)}</div>
@@ -261,7 +276,7 @@ class App {
                     <div class="list-title">${escapeHtml(title)}</div>
                     <div class="list-subtitle">${escapeHtml(subtitle)}</div>
                 </div>
-                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}"><span class="eta-chip muted">···</span></div>
+                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${cached ? etaChips(cached) : etaSkeletonChips(2)}</div>
             </div>`;
         }).join('');
 
@@ -282,7 +297,13 @@ class App {
         const seq = this.homeSeq;
 
         await Promise.all(favs.map(async fav => {
-            const etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, options);
+            let etas;
+            try {
+                etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, options);
+            } catch (_) {
+                return;
+            }
+            this.favEtaCache.set(fav.id, { etas, fetchedAt: Date.now() });
             if (seq !== this.homeSeq || this.view !== 'view-home') return;
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
             if (slot) slot.innerHTML = etaChips(etas);
@@ -349,22 +370,39 @@ class App {
 
     // ---------- search ----------
 
+    _cancelSearchSchedule() {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        if (this.searchRaf) {
+            cancelAnimationFrame(this.searchRaf);
+            this.searchRaf = null;
+        }
+    }
+
     bindSearch() {
         const input = $('search-input');
         input.addEventListener('input', () => {
             const q = input.value.trim();
             $('search-clear').classList.toggle('hidden', !q);
-            clearTimeout(this.searchTimer);
+            this._cancelSearchSchedule();
             this.searchSeq++;
             if (!q) {
                 $('search-results').innerHTML = this.searchHint();
                 return;
             }
-            this.searchTimer = setTimeout(() => this.runSearch(q), 150);
+            const isWarm = this.searchMode === 'stop' ? API._memo.has('kmbStops') : API.areRoutesWarm();
+            if (isWarm) {
+                this.searchRaf = requestAnimationFrame(() => {
+                    this.searchRaf = null;
+                    this.runSearch(q);
+                });
+            } else {
+                this.searchTimer = setTimeout(() => this.runSearch(q), 90);
+            }
         });
 
         $('search-clear').addEventListener('click', () => {
-            clearTimeout(this.searchTimer);
+            this._cancelSearchSchedule();
             this.searchSeq++;
             input.value = '';
             $('search-clear').classList.add('hidden');
@@ -375,7 +413,7 @@ class App {
         $('search-mode-toggle').addEventListener('click', (e) => {
             const btn = e.target.closest('.segment-btn');
             if (!btn) return;
-            clearTimeout(this.searchTimer);
+            this._cancelSearchSchedule();
             this.searchSeq++;
             document.querySelectorAll('#search-mode-toggle .segment-btn').forEach(b => b.classList.toggle('active', b === btn));
             this.searchMode = btn.dataset.mode;
@@ -397,7 +435,10 @@ class App {
     async runSearch(query) {
         const seq = ++this.searchSeq;
         const box = $('search-results');
-        box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
+        const isWarm = this.searchMode === 'stop' ? API._memo.has('kmbStops') : API.areRoutesWarm();
+        if (!isWarm) {
+            box.innerHTML = searchSkeletonHtml();
+        }
         try {
             return this.searchMode === 'stop'
                 ? await this.runStopSearch(query, seq)
@@ -406,6 +447,30 @@ class App {
             if (seq !== this.searchSeq) return;
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.error', { message: escapeHtml(e.message) })}</p></div>`;
         }
+    }
+
+    _renderBoundRows(boundsEl, variants) {
+        boundsEl.innerHTML = '';
+        variants.forEach(v => {
+            const noteText = localized(v.note_tc, v.note_en);
+            const regTag = v._provider === 'gmb' && v.region
+                ? `<span class="region-tag">${escapeHtml(regionLabel(v.region))}</span>`
+                : '';
+            const row = document.createElement('div');
+            row.className = 'bound-row';
+            row.innerHTML = `
+                <div class="bound-dest">
+                    <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
+                    ${noteText ? `<span class="note">${escapeHtml(noteText)}</span>` : ''}
+                </div>
+                <div class="bound-orig">
+                    <span class="chip ${escapeHtml(v._provider)}">${PROVIDERS[v._provider] || escapeHtml(v._provider.toUpperCase())}</span>
+                    ${regTag}
+                    ${escapeHtml(localized(v.orig_tc, v.orig_en))}
+                </div>`;
+            row.addEventListener('click', () => this.openDetails(v));
+            boundsEl.appendChild(row);
+        });
     }
 
     async runRouteSearch(query, seq) {
@@ -422,49 +487,63 @@ class App {
 
         const renderPage = async (offset) => {
             const slice = matches.slice(offset, offset + SEARCH_PAGE_SIZE);
-            const variantLists = await Promise.all(slice.map(m => API.getRouteVariants(m.route)));
-            if (seq !== this.searchSeq) return;
-
             const frag = document.createDocumentFragment();
-            slice.forEach((match, idx) => {
-                const variants = variantLists[idx] || [];
-                if (!variants.length) return;
 
-                const group = document.createElement('div');
-                group.className = 'route-group';
-                group.innerHTML = `
-                    <div class="route-group-head">
-                        <span class="route-code">${escapeHtml(match.route)}</span>
-                        <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
-                    </div>
-                    <div class="route-bounds"></div>`;
-                const bounds = group.querySelector('.route-bounds');
+            if (API.areRoutesWarm()) {
+                slice.forEach(match => {
+                    const { variants, pendingGmbRegions } = API.getInstantRouteVariants(match.route);
+                    if (!variants.length && !pendingGmbRegions.length) return;
 
-                variants.forEach(v => {
-                    const noteText = localized(v.note_tc, v.note_en);
-                    const regTag = v._provider === 'gmb' && v.region
-                        ? `<span class="region-tag">${escapeHtml(regionLabel(v.region))}</span>`
-                        : '';
-                    const row = document.createElement('div');
-                    row.className = 'bound-row';
-                    row.innerHTML = `
-                        <div class="bound-dest">
-                            <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
-                            ${noteText ? `<span class="note">${escapeHtml(noteText)}</span>` : ''}
+                    const group = document.createElement('div');
+                    group.className = 'route-group';
+                    group.innerHTML = `
+                        <div class="route-group-head">
+                            <span class="route-code">${escapeHtml(match.route)}</span>
+                            <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
                         </div>
-                        <div class="bound-orig">
-                            <span class="chip ${escapeHtml(v._provider)}">${PROVIDERS[v._provider] || escapeHtml(v._provider.toUpperCase())}</span>
-                            ${regTag}
-                            ${escapeHtml(localized(v.orig_tc, v.orig_en))}
-                        </div>`;
-                    row.addEventListener('click', () => this.openDetails(v));
-                    bounds.appendChild(row);
+                        <div class="route-bounds"></div>`;
+                    const bounds = group.querySelector('.route-bounds');
+                    this._renderBoundRows(bounds, variants);
+
+                    if (pendingGmbRegions.length > 0) {
+                        const placeholder = document.createElement('div');
+                        placeholder.className = 'bound-row skeleton-bound';
+                        placeholder.innerHTML = '<span class="skeleton-line medium shimmer"></span><span class="skeleton-line tiny shimmer"></span>';
+                        bounds.appendChild(placeholder);
+
+                        API.getRouteVariants(match.route).then(fullVariants => {
+                            if (seq !== this.searchSeq || !group.isConnected) return;
+                            if (!fullVariants.length) { group.remove(); return; }
+                            this._renderBoundRows(bounds, fullVariants);
+                        }).catch(() => {});
+                    }
+
+                    frag.appendChild(group);
+                });
+                box.appendChild(frag);
+            } else {
+                const variantLists = await Promise.all(slice.map(m => API.getRouteVariants(m.route)));
+                if (seq !== this.searchSeq) return;
+
+                slice.forEach((match, idx) => {
+                    const variants = variantLists[idx] || [];
+                    if (!variants.length) return;
+
+                    const group = document.createElement('div');
+                    group.className = 'route-group';
+                    group.innerHTML = `
+                        <div class="route-group-head">
+                            <span class="route-code">${escapeHtml(match.route)}</span>
+                            <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
+                        </div>
+                        <div class="route-bounds"></div>`;
+                    const bounds = group.querySelector('.route-bounds');
+                    this._renderBoundRows(bounds, variants);
+                    frag.appendChild(group);
                 });
 
-                frag.appendChild(group);
-            });
-
-            box.appendChild(frag);
+                box.appendChild(frag);
+            }
 
             const nextOffset = offset + SEARCH_PAGE_SIZE;
             if (nextOffset < matches.length) {
@@ -517,7 +596,7 @@ class App {
     async openStop(stop) {
         const seq = ++this.searchSeq;
         const box = $('search-results');
-        box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
+        box.innerHTML = stopListSkeletonHtml(5);
 
         const etas = await API.getETA(stop.stop);
         if (seq !== this.searchSeq) return;
@@ -614,7 +693,7 @@ class App {
         $('details-meta').innerHTML = `<div class="route-code">${escapeHtml(variant.route)}</div>
             <div class="meta-line"><span class="chip ${escapeHtml(variant._provider)}">${PROVIDERS[variant._provider] || escapeHtml(variant._provider.toUpperCase())}</span>
             ${escapeHtml(localized(variant.orig_tc, variant.orig_en))} → ${escapeHtml(localized(variant.dest_tc, variant.dest_en))}${noteText ? ` · ${escapeHtml(noteText)}` : ''}</div>`;
-        container.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('details.loading')}</span></div>`;
+        container.innerHTML = stopListSkeletonHtml(6);
 
         try {
             const stops = await API.getRouteStops(variant);
@@ -648,7 +727,7 @@ class App {
                 <div class="stop-body">
                     <div class="stop-head">
                         <div class="stop-name">${escapeHtml(localized(stop.name_tc, stop.name_en))}</div>
-                        <div class="eta-chips" data-eta-seq="${stop.seq}"><span class="eta-chip muted">···</span></div>
+                        <div class="eta-chips" data-eta-seq="${stop.seq}">${etaSkeletonChips(2)}</div>
                         <button class="fav-btn" aria-label="${I18n.t('fav.add')}"></button>
                     </div>
                     <div class="stop-extra"></div>
@@ -674,7 +753,7 @@ class App {
             }
         }
 
-        await this.refreshEtas(variant);
+        await this.refreshEtas(variant, { prioritySeq: targetStop ? targetStop.seq : null });
         if (seq !== this.detailsSeq || this.view !== 'view-details') return;
 
         if (targetStop) {
@@ -710,7 +789,8 @@ class App {
         try {
             const map = await API.getRouteEtas(variant, this.stops, paint, {
                 signal,
-                forceRefresh: Boolean(options.forceRefresh)
+                forceRefresh: Boolean(options.forceRefresh),
+                prioritySeq: options.prioritySeq ?? null
             });
             paint(map);
         } finally {
@@ -780,6 +860,14 @@ class App {
 
     async toggleFavorite(row, variant, stop) {
         const stopId = stop.id;
+        const popStar = () => {
+            const btn = row?.querySelector('.fav-btn');
+            if (!btn) return;
+            btn.classList.remove('star-pop');
+            void btn.offsetWidth;
+            btn.classList.add('star-pop');
+        };
+
         const existing = this.favorites.find(f =>
             f.stopId === stopId && f.route === variant.route &&
             f.provider === variant._provider && String(f.dir) === String(variant.dir)
@@ -787,8 +875,9 @@ class App {
 
         if (existing) {
             this.favorites = this.favorites.filter(f => f !== existing);
-            await Storage.saveFavorites(this.favorites);
             this.paintStars();
+            popStar();
+            await Storage.saveFavorites(this.favorites);
             chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
             return;
         }
@@ -816,8 +905,9 @@ class App {
             region: variant.region,
             folder: folder || undefined
         });
-        await Storage.saveFavorites(this.favorites);
         this.paintStars();
+        popStar();
+        await Storage.saveFavorites(this.favorites);
         chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
     }
 
@@ -959,6 +1049,28 @@ function etaChips(etas) {
         const label = e.minutes <= 0 ? I18n.t('details.arriving') : `${e.minutes}`;
         return `<span class="eta-chip ${cls}" title="${escapeHtml(e.time)}">${label}</span>`;
     }).join('');
+}
+
+function etaSkeletonChips(count = 2) {
+    return '<span class="eta-skeleton shimmer"></span>'.repeat(count);
+}
+
+function searchSkeletonHtml(count = 3) {
+    return Array.from({ length: count }, () => `
+        <div class="skeleton-card">
+            <span class="skeleton-line short shimmer"></span>
+            <span class="skeleton-line medium shimmer"></span>
+        </div>`).join('');
+}
+
+function stopListSkeletonHtml(count = 6) {
+    const rows = Array.from({ length: count }, () => `
+        <div class="stop-skeleton-row">
+            <span class="stop-skeleton-dot shimmer"></span>
+            <div class="list-content"><span class="skeleton-line medium shimmer"></span></div>
+            <div class="eta-chips">${etaSkeletonChips(2)}</div>
+        </div>`).join('');
+    return `<div class="stop-list">${rows}</div>`;
 }
 
 document.addEventListener('DOMContentLoaded', () => {

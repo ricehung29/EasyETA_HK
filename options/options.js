@@ -43,6 +43,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateStorageInfo();
     setupLanguageSwitcher();
     applyI18nToDocument();
+    setTimeout(() => { if (typeof API !== 'undefined' && API.prewarm) API.prewarm(); }, 50);
 });
 
 // Listen for messages from popup to refresh favourites
@@ -438,9 +439,9 @@ function renderFoldersAndFavorites() {
         const folderFavorites = state.favorites.filter(fav => fav.folder === folder.id);
 
         html += `
-        <div class="folder-item" style="background: linear-gradient(135deg, ${folder.color}15, ${folder.color}08); border-left: 4px solid ${folder.color};">
+        <div class="folder-item" style="--folder-accent: ${escapeHtml(folder.color)}; --folder-tint: ${escapeHtml(folder.color)}20;">
             <div class="folder-header">
-                <div class="folder-icon" style="color: ${folder.color};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
+                <div class="folder-icon" style="color: ${escapeHtml(folder.color)};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
                 <div class="folder-info">
                     <div class="folder-name">${escapeHtml(folder.name)}</div>
                     <div class="folder-count">${escapeHtml(I18n.t('options.favorites_count', { count: folder.favoritesCount || 0 }))}</div>
@@ -652,7 +653,7 @@ function setupRuleEvents() {
                 results.textContent = `Search failed: ${error.message}`;
                 results.classList.remove('hidden');
             }
-        }, 150);
+        }, (typeof API !== 'undefined' && API.areRoutesWarm && API.areRoutesWarm()) ? 25 : 100);
     });
     document.getElementById('routeDirectionSelect').addEventListener('change', () => loadRuleStops());
     document.getElementById('finishStepBtn').onclick = saveRule;
@@ -923,7 +924,7 @@ async function handleEditFavorite(id) {
                     <button class="close-btn" id="favoriteCloseBtn">&times;</button>
                 </div>
                 <div class="modal-body">
-                    <div class="favorite-info" style="margin-bottom: 20px; padding: 15px; background: rgba(0,0,0,0.05); border-radius: 8px;">
+                    <div class="favorite-info" style="margin-bottom: 18px; padding: 14px 16px; background: var(--surface-alt); border: 1px solid var(--separator-color); border-radius: 16px;">
                         <div style="font-weight: 600; margin-bottom: 5px;">${providerChip(fav.provider)}${escapeHtml(routeTitle)}</div>
                         <div style="color: var(--text-secondary); font-size: 14px;">${escapeHtml(stop)}</div>
                     </div>
@@ -1445,10 +1446,10 @@ function manageFolderPriority() {
     const sortedFolders = [...state.folders].sort((a, b) => (a.priority || 0) - (b.priority || 0));
     
     const folderItems = sortedFolders.map(folder => `
-        <div class="priority-item" data-folder-id="${escapeHtml(folder.id)}" draggable="true" style="background: linear-gradient(135deg, ${folder.color}15, ${folder.color}08); border-left: 4px solid ${folder.color};">
+        <div class="priority-item" data-folder-id="${escapeHtml(folder.id)}" draggable="true" style="--folder-accent: ${escapeHtml(folder.color)}; --folder-tint: ${escapeHtml(folder.color)}20;">
             <div class="priority-drag-handle">⋮⋮</div>
             <div class="priority-content">
-                <div class="priority-icon" style="color: ${folder.color};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
+                <div class="priority-icon" style="color: ${escapeHtml(folder.color)};"><svg class="icon icon-lg" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-folder"/></svg></div>
                 <div class="priority-info">
                     <div class="priority-name">${escapeHtml(folder.name)}</div>
                     <div class="priority-count">${escapeHtml(I18n.t('options.favorites_count', { count: folder.favoritesCount || 0 }))}</div>
