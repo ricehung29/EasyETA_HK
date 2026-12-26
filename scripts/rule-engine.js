@@ -8,6 +8,17 @@ const RuleEngine = {
      * @param {Object} context - The evaluation context (time, ETA, etc.)
      * @returns {Promise<boolean>} True if rule should trigger
      */
+    isWithinSchedule(rule, currentTime) {
+        if (!rule?.schedule || !currentTime) return true;
+        const { days, startTime, endTime } = rule.schedule;
+        if (Array.isArray(days) && !days.includes(currentTime.day)) return false;
+        if (!startTime || !endTime) return true;
+        const t = `${String(currentTime.hour).padStart(2, '0')}:${String(currentTime.minute).padStart(2, '0')}`;
+        return startTime <= endTime
+            ? (t >= startTime && t <= endTime)
+            : (t >= startTime || t <= endTime);
+    },
+
     async evaluate(rule, context) {
         try {
             if (!rule?.enabled || !context?.currentTime) return false;
@@ -17,6 +28,7 @@ const RuleEngine = {
             } else if (rule.type === 'recurring') {
                 return this.evaluateRecurring(rule, context);
             } else if (rule.type === 'conditional') {
+                if (!this.isWithinSchedule(rule, context.currentTime)) return false;
                 return this.evaluateConditional(rule, context);
             }
             

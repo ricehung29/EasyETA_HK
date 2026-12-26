@@ -1,98 +1,112 @@
 # EasyETA_HK Development Status
 
-## Current Version: v1.2.0
+## Current Version: v1.3.0
 
 ## What's Working
 
 ### Core Features
-- **Route Search & Display**: Search KMB, CTB, and GMB routes with real-time autocomplete
+- **Route Search & Display**: Search KMB, CTB (v2), GMB, and NLB routes with prefix-first ranking, 15-per-page pagination, and sub-16ms warm instant search
 - **Stop Search**: Search by bus stop name (KMB stops, ~6,700 stops)
-- **ETA Display**: Real-time ETA data for all stops on a route with auto-refresh (30s intervals)
-- **Favorites System**: Add/remove favorites with folder organization
-- **Folder Management**: Create folders with timeslots and priority ordering
-- **Dark Mode**: Full dark mode support across all pages
+- **ETA Display**: Real-time ETA data formatted in `Asia/Hong_Kong` timezone with SWR Home cache, auto-refresh (30s), manual force-refresh, and prioritySeq batching
+- **Smart Context Scenes (`scripts/scene-engine.js`)**: Upgrades folders into auto-switching scenes triggered by HKT schedules (incl. overnight), public network fingerprints (exact IP / wildcard subnet / CIDR / ISP keyword), and geolocation geofences (GPS + 18 HK district presets), with temporary 2h manual overrides and `"恢復自動"`
+- **Stealth Work Mode (`低調返工模式`)**: Monochrome notes-style layout (`Alt+S` in popup / `Alt+Shift+S` global command), per-scene auto-stealth, and muted slate (`#475569`) toolbar badge
+- **Toolbar Icon Live Badge & Tooltip**: Live countdown minutes (e.g. `4m`) directly on the extension icon plus multi-line hover tooltip of the active scene
+- **Webpage Corner Micro ETA Bar (`content/floating-eta.js`)**: Shadow DOM frosted floating pill on webpages (`off` / `approaching` / `active_scene` / `always`) with hover drawer and Stealth monochrome support
+- **Favorites System**: Add/remove favorites with optimistic 0ms star toggle, custom nicknames, and scene organization
+- **Side Panel Support**: Responsive modern rounded layout supporting both toolbar popup (`380×600px`) and Chrome Side Panel (`320px+`)
+- **Dark Mode**: Full neutral carbon-slate dark theme across all pages
 - **Internationalization**: English and Traditional Chinese (zh-HK) support
 
-### Popup Interface (380×600px)
-- Home view with ETA chips per favourite and recent searches
-- Folder tab pills sorted by priority — off-hours folders stay reachable, active ones carry a live dot
-- Search view with a route/stop segmented control and provider-badged result cards (KMB/CTB/GMB)
-- Route details view: timeline stop list with inline ETA chips from a single bulk call, 30 s auto-refresh, tap a stop for absolute times and remarks
-- Settings view with dark mode, language, and auto-refresh toggles
-- hkbus.app-inspired dark-first visual language (444 px column, KMB/CTB/GMB accent chips)
+### Popup & Side Panel Interface
+- Home view with Smart Scene auto-detection banner (showing trigger reasons & manual override recovery), live-dot scene tab pills, SWR cached ETA chips, force-refresh, 30s auto-refresh, and recent searches
+- Header quick-toggle button for Stealth Mode (`#stealth-btn`, `Alt+S`) alongside force-refresh
+- Search view with route/stop segmented control, `requestAnimationFrame` warm instant search, race guards, two-stage GMB hydration, GMB region tags, pagination, and provider-badged result cards (KMB/CTB/GMB/NLB)
+- Route details view: rounded timeline stop list with shimmer skeletons, inline ETA chips, in-place force-refresh, 30s auto-refresh, abortable ETA batches, focus-stop auto-expand & scroll, tap a stop for absolute HKT times and remarks
+- Settings view with Stealth Mode, Toolbar Icon Countdown, Webpage Mini ETA Bar mode, Dark Mode, Language, and Auto-Refresh controls
 
-### Options Page
-- Folders & Favorites management with visual timeslot editor
-- App settings (dark mode, auto-refresh, language) — dark mode redefines the design tokens, so text and surfaces stay legible
-- Test notification button (wired to the service worker)
+### Options Page (Smart Scene Studio)
+- Live Context Status Bar showing current HKT time, detected IP/ISP, coordinates, and winning Smart Scene with 1-click Detect Network / Update Location buttons
+- Smart Scenes & Favorites management with trigger pills (`🌐`, `📍`, `🕶️`, `⚡`), visual timeslot editor, network IP/subnet/CIDR rules (`⚡ 一鍵記住目前網段`), 18 HK district geofence presets, auto-stealth, and toolbar countdown route selection
+- Notification Rules tab with create, edit, live test, preview notification, pause/resume, delete, and custom message template support (fully bilingual EN/zh-HK)
+- App settings (dark mode, auto-refresh, stealth mode, toolbar live badge, webpage floating widget mode & threshold, language)
 - Reset All Data row wired to the same confirmation flow as Clear Everything
-- Data management (export/import JSON, clear all data)
+- Data management (export/import JSON with route-aware merge deduplication, clear all data)
 - Storage usage display
-- Folder priority management with drag-and-drop reordering
+- Scene priority management with drag-and-drop and arrow button reordering
 
 ### Background Service Worker
-- Alarm-based rule checking (every minute)
-- ETA fetching for rules
-- Notification display with template variable support
-- Notification click handling (opens popup)
+- Persistent alarm-based rule checking & Smart Scene badge/tooltip sync (`chrome.alarms.get` avoids resetting active timer on wake-up, plus `onStartup` listener)
+- `chrome.commands` handler for `Alt+Shift+S` global Stealth Mode toggle
+- Message handlers for `syncSceneBadge`, `getSceneSnapshot`, `detectNetwork`, `toggleStealth`, and `openPopupOrTab`
+- ETA fetching for rules (including `stopSeq` and KMB `service_types`)
+- Fixed `list` notification formatting (string `items` for multiple ETAs) and extension-URL button icons
+- Safe popup opening with tab fallback when no browser window can host a popup
+- Live rule testing (`testRule`) honoring schedule windows, thresholds, and optional preview notifications
 
 ### API Integration
-- **KMB API**: Route search, stop details, bulk route ETA (one call per route)
-- **CTB API**: Route search, stop details, per-stop ETA (batched, 6 at a time)
-- **GMB API**: Route index + per-region route detail, route-stop list, per-stop ETA (batched)
-- Every direction of a route code from every operator that runs it, each tagged with a provider badge
-- KMB's 6,744-stop master list replaces per-stop name lookups; CTB stop names resolved once and persisted; GMB names come with the route-stop payload
-- Stale ETAs (bus already departed) dropped after 60 s
-- Rate limiting (10 requests/second), 30-second response window cache, 7-day storage cache for reference data
+- **KMB API**: Route search, stop details, bulk route ETA with sibling `service_type` fallback; preserves all distinct `(bound, origin, destination)` variants
+- **CTB API (v2)**: Unified `rt.data.gov.hk/v2/transport/citybus` endpoints, automatic circular/one-way direction fallback, parallel stop-name resolution persisted once
+- **GMB API**: Cached parallel per-region route detail lookups, numeric `route_id`/`route_seq`/`stop_seq` matching, region tags, bilingual notes
+- **NLB API**: Route list, stop list, and `+08:00` normalized per-stop ETAs
+- In-flight request deduplication (`_inflight` / `_cachedInflight`), 10s request timeout, external `AbortSignal` support, `getInstantRouteVariants()` synchronous warm lookup, `prioritySeq` batch #1 ordering
+- Per-host rate limiting (40 requests/second/host, 50ms queue tick), 15-second ETA cache with `forceRefresh` bypass, 24-hour route-stop cache, 7-day reference list cache
+- Stale ETAs (bus already departed) dropped after 60 s; display times fixed to `Asia/Hong_Kong`
 
 ### Rule Engine
 - Recurring rules (daily/weekly schedule)
 - One-time rules (specific date/time)
-- Route/stop ETA rules for KMB, CTB, and GMB
-- Weekday and time-window schedules, pause/resume, and delete controls
+- Route/stop ETA rules for KMB, CTB, GMB, and NLB
+- Shared `isWithinSchedule` helper supporting overnight time windows
 - Threshold-crossing notifications (re-arms after the ETA moves above threshold)
-- Template variable system for notification messages
+- Template variable system (`{{route}}`, `{{stopName}}`, `{{eta.next}}`, `{{eta.time}}`)
 - Custom JavaScript rules are intentionally disabled for extension security
 
 ### Data Management
 - JSON export/import with validation
 - Selective import (rules, favorites, settings)
-- Merge vs replace options
+- Route-aware favorite and recent-search merge deduplication
 - Version compatibility checking
 
 ## Known Limitations
 
-- Rule alerts are evaluated once per minute (Chrome alarms granularity); sound is controlled by OS notification settings
+- Chrome does not expose Wi-Fi SSID names to extensions; network auto-switching uses public IP / wildcard subnet / CIDR / ISP keyword fingerprinting
+- Rule alerts and background badge polling run once per minute (Chrome alarms granularity); sound is controlled by OS notification settings
 - Custom JavaScript rules are disabled because user-authored scripts would run with extension privileges
 - No weather API integration
-- No geolocation/nearby stops feature
 - No MTR, tram, or ferry support
 - KMB API does not expose timetable/schedule data (only real-time ETA)
-- Stop-name search covers KMB stops only (the stop index is KMB's); CTB/GMB stops are reachable from a route
+- Stop-name search covers KMB stops only (the stop index is KMB's); CTB/GMB/NLB stops are reachable from a route
 - GMB terminal names from `/route/{region}/{code}` can differ cosmetically from the names in `/route-stop/{route_id}/{seq}` — the header uses the former, the rows the latter
 
 ## File Structure
 
 ```
 EasyETA_HK/
-├── manifest.json              # Chrome Manifest V3
-├── popup/                     # Popup interface (380×600px)
+├── manifest.json              # Chrome Manifest V3 (popup + side_panel + commands + content_scripts)
+├── popup/                     # Popup & Side Panel interface
 │   ├── popup.html
 │   ├── popup.css
 │   └── popup.js
-├── options/                   # Options/settings page
+├── content/
+│   └── floating-eta.js        # Webpage corner Shadow DOM micro floating ETA bar
+├── options/                   # Smart Scene Studio, settings & rules page
 │   ├── options.html
 │   ├── options.css
 │   └── options.js
 ├── background/                # Background service worker
 │   └── service-worker.js
 ├── scripts/                   # Shared utilities
-│   ├── api.js                 # HK transport API client
+│   ├── api.js                 # HK transport API client (KMB, CTB v2, GMB, NLB)
 │   ├── storage.js             # Chrome storage utilities
 │   ├── rule-engine.js         # Rule evaluation engine
+│   ├── scene-engine.js        # Smart Context Scene resolver & HK district presets
 │   ├── import-export.js       # Data export/import
 │   ├── i18n.js                # Internationalization
-│   └── api.selftest.js        # node scripts/api.selftest.js
+│   ├── scene-engine.selftest.js
+│   ├── api.selftest.js        # node scripts/api.selftest.js
+│   ├── rule-engine.selftest.js
+│   ├── storage.selftest.js
+│   └── service-worker.selftest.js
 ├── icons/                     # Extension icons
 │   ├── icon.svg
 │   ├── icon16.png
@@ -110,10 +124,10 @@ EasyETA_HK/
 1. Open Chrome → `chrome://extensions/`
 2. Enable "Developer mode"
 3. Click "Load unpacked" → select the EasyETA_HK folder
-4. Click the extension icon to open the popup
-5. Test route search, favorites, and settings
-6. `node scripts/api.selftest.js` — route/variant logic self-check
+4. Click the extension icon (or open Side Panel) to use EasyETA_HK
+5. Test Smart Scenes, Stealth Mode (`Alt+Shift+S`), floating bar, route search, favorites, rules (edit/test), and settings
+6. Run `node scripts/scene-engine.selftest.js`, `node scripts/api.selftest.js`, `node scripts/rule-engine.selftest.js`, `node scripts/storage.selftest.js`, and `node scripts/service-worker.selftest.js`
 
 ---
 
-**Last Updated**: 2026-11-22
+**Last Updated**: 2026-12-25

@@ -1,7 +1,12 @@
 // EasyETA popup — home / search / route details / settings.
 
-const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB' };
+const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB', nlb: 'NLB' };
+const GMB_REGIONS = {
+    en: { HKI: 'HKI', KLN: 'KLN', NT: 'NT' },
+    'zh-HK': { HKI: '港島', KLN: '九龍', NT: '新界' }
+};
 const REFRESH_MS = 30000;
+const SEARCH_PAGE_SIZE = 15;
 
 const $ = (id) => document.getElementById(id);
 
@@ -9,57 +14,163 @@ class App {
     constructor() {
         this.favorites = [];
         this.folders = [];
+        this.settings = {};
+        this.detectedContext = {};
+        this.sceneOverride = { mode: 'auto' };
+        this.resolvedScene = null;
+        this.stealthMode = false;
         this.view = 'view-home';
         this.searchMode = 'route';
         this.searchTimer = null;
+        this.searchRaf = null;
+        this.favEtaCache = new Map();
         this.refreshTimer = null;
+        this.homeRefreshTimer = null;
         this.variant = null;
         this.stops = [];
         this.etaMap = new Map();
         this.expanded = new Set();
         this.favTab = 'all';
         this.recentExpanded = false;
+        this.searchSeq = 0;
+        this.homeSeq = 0;
+        this.detailsSeq = 0;
+        this.detailsAbort = null;
     }
 
     async init() {
-        await I18n.init();
+        this.detectFluidMode();
         this.applyTheme();
         this.bindNav();
         this.bindSearch();
         this.bindHeader();
-        this.renderSettings();
+        await I18n.init();
         await this.loadData();
-        await this.renderHome();
+        this.resolveActiveScene(true);
+        this.applyStealthMode(this.effectiveStealth());
+        this.bindStaticI18n();
+        this.renderSettings();
+
+        if (location.hash === '#search') {
+            this.navigate('view-search');
+        } else if (this.view === 'view-home') {
+            $('refresh-btn').classList.remove('hidden');
+            await this.renderHome();
+            this.startHomeRefresh();
+        }
+
+        // Pre-warm static route indices and refresh context probes after first paint.
+        setTimeout(() => API.prewarm(), 30);
+        setTimeout(() => this.probeContextInBackground(), 120);
+    }
+
+    detectFluidMode() {
+        try {
+            const popups = chrome.extension?.getViews?.({ type: 'popup' }) || [];
+            if (!popups.includes(window)) {
+                document.documentElement.classList.add('fluid-mode');
+            }
+        } catch (_) {
+            document.documentElement.classList.add('fluid-mode');
+        }
     }
 
     // ---------- data ----------
 
     async loadData() {
-        this.favorites = (await Storage.getFavorites()) || [];
-        this.folders = (await Storage.getFolders()) || [];
+        const [favorites, folders, settings, detectedContext, sceneOverride] = await Promise.all([
+            Storage.getFavorites(),
+            Storage.getFolders(),
+            Storage.getSettings(),
+            Storage.getDetectedContext(),
+            Storage.getSceneOverride()
+        ]);
+        this.favorites = favorites || [];
+        this.folders = folders || [];
+        this.settings = settings || Storage.getDefaultSettings();
+        this.detectedContext = detectedContext || {};
+        this.sceneOverride = sceneOverride || { mode: 'auto' };
+        this.stealthMode = Boolean(this.settings.stealthMode);
+    }
+
+    effectiveStealth() {
+        return Boolean(this.stealthMode || this.resolvedScene?.scene?.autoStealth);
+    }
+
+    resolveActiveScene(applyTab = false) {
+        this.resolvedScene = SceneEngine.resolveScene(
+            this.folders,
+            this.favorites,
+            this.detectedContext,
+            this.sceneOverride,
+            { requireFavorites: true }
+        );
+        if (applyTab) {
+            this.favTab = this.resolvedScene.folderId || 'all';
+        }
+        return this.resolvedScene;
     }
 
     getActiveFolders() {
-        const now = new Date();
-        const day = now.toLocaleDateString('en', { weekday: 'long' }).toLowerCase();
-        const time = now.toTimeString().slice(0, 5);
-        return this.folders
-            .filter(f => {
-                const t = f.timeslot;
-                if (!t) return false;
-                if (t.perday) {
-                    const d = t.perday[day];
-                    return !!d && time >= d.start && time <= d.end;
+        const evals = this.resolvedScene?.evaluations
+            || this.folders.map(f => SceneEngine.evaluateFolder(f, this.detectedContext));
+        return evals
+            .filter(e => e.active)
+            .sort((a, b) => (b.score - a.score) || ((a.folder.priority || 999) - (b.folder.priority || 999)))
+            .map(e => e.folder);
+    }
+
+    probeContextInBackground() {
+        const needsNet = this.folders.some(f => f?.networkRules?.enabled);
+        if (needsNet && (!this.detectedContext?.network || Date.now() - (this.detectedContext.network.updatedAt || 0) > 5 * 60 * 1000)) {
+            chrome.runtime.sendMessage({ action: 'detectNetwork' }).then(res => {
+                if (res?.success && res.network) {
+                    const prevId = this.resolvedScene?.folderId;
+                    this.detectedContext = { ...this.detectedContext, network: res.network };
+                    this.resolveActiveScene(false);
+                    if (!this.resolvedScene.isManual && this.resolvedScene.folderId !== prevId) {
+                        this.favTab = this.resolvedScene.folderId;
+                        this.applyStealthMode(this.effectiveStealth());
+                        if (this.view === 'view-home') this.renderHome();
+                    } else if (this.view === 'view-home') {
+                        this.renderSceneBar();
+                    }
                 }
-                return (t.days || []).includes(day) && time >= t.startTime && time <= t.endTime;
-            })
-            .sort((a, b) => (a.priority || 999) - (b.priority || 999));
+            }).catch(() => {});
+        }
+
+        const needsLoc = this.folders.some(f => f?.locationRule?.enabled);
+        const loc = this.detectedContext?.location;
+        const locFresh = loc && (loc.pinned || (Date.now() - (loc.updatedAt || 0) < 5 * 60 * 1000));
+        if (needsLoc && !locFresh && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(async (pos) => {
+                const location = {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy,
+                    updatedAt: Date.now()
+                };
+                await Storage.saveDetectedContext({ location });
+                const prevId = this.resolvedScene?.folderId;
+                this.detectedContext = { ...this.detectedContext, location };
+                this.resolveActiveScene(false);
+                if (!this.resolvedScene.isManual && this.resolvedScene.folderId !== prevId) {
+                    this.favTab = this.resolvedScene.folderId;
+                    this.applyStealthMode(this.effectiveStealth());
+                    if (this.view === 'view-home') this.renderHome();
+                } else if (this.view === 'view-home') {
+                    this.renderSceneBar();
+                }
+            }, () => {}, { timeout: 4000, maximumAge: 180000 });
+        }
     }
 
     variantOfFav(fav) {
         return {
             _provider: fav.provider, route: fav.route, dir: fav.dir,
-            service_type: fav.service_type, route_id: fav.route_id, region: fav.region,
+            service_type: fav.service_type,
+            ...(fav.service_types ? { service_types: fav.service_types } : {}),
+            route_id: fav.route_id, region: fav.region,
             orig_tc: fav.orig_tc, orig_en: fav.orig_en, dest_tc: fav.dest_tc, dest_en: fav.dest_en
         };
     }
@@ -85,9 +196,67 @@ class App {
         });
     }
 
+    applyStealthMode(on) {
+        document.body.classList.toggle('stealth-mode', Boolean(on));
+        const btn = $('stealth-btn');
+        if (btn) {
+            btn.classList.toggle('active', Boolean(on));
+            btn.title = I18n.t('stealth.tooltip');
+        }
+        const iconUse = $('stealth-icon-use');
+        if (iconUse) {
+            iconUse.setAttribute('href', `../icons/sprite.svg#icon-${on ? 'eye' : 'eye-off'}`);
+        }
+        if (this.view !== 'view-details') {
+            $('header-title').textContent = on ? I18n.t('header.stealth_title') : 'EasyETA';
+        }
+        const toggle = $('set-stealth');
+        if (toggle) toggle.checked = Boolean(this.stealthMode);
+        if (this.view === 'view-home') this.renderSceneBar();
+    }
+
+    async toggleStealthMode(forceVal) {
+        const next = typeof forceVal === 'boolean' ? forceVal : !this.stealthMode;
+        this.stealthMode = next;
+        this.settings = { ...this.settings, stealthMode: next };
+        this.applyStealthMode(this.effectiveStealth());
+        await Storage.saveSettings(this.settings);
+        chrome.runtime.sendMessage({ action: 'toggleStealth', stealthMode: next }).catch(() => {});
+    }
+
     bindHeader() {
         $('back-btn').addEventListener('click', () => this.navigate('view-home'));
-        $('refresh-btn').addEventListener('click', () => this.variant && this.loadStops(this.variant));
+        const stealthBtn = $('stealth-btn');
+        if (stealthBtn) {
+            stealthBtn.addEventListener('click', () => this.toggleStealthMode());
+        }
+        document.addEventListener('keydown', (e) => {
+            if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                this.toggleStealthMode();
+            }
+        });
+        $('refresh-btn').addEventListener('click', async () => {
+            const btn = $('refresh-btn');
+            if (btn.classList.contains('spinning')) return;
+            btn.classList.add('spinning');
+            try {
+                if (this.view === 'view-details' && this.variant) {
+                    await this.refreshEtas(this.variant, { forceRefresh: true });
+                } else if (this.view === 'view-home') {
+                    await this.refreshHomeEtas({ forceRefresh: true });
+                }
+            } finally {
+                btn.classList.remove('spinning');
+            }
+        });
+    }
+
+    cancelDetails() {
+        if (this.detailsAbort) {
+            this.detailsAbort.abort();
+            this.detailsAbort = null;
+        }
     }
 
     navigate(view) {
@@ -96,27 +265,78 @@ class App {
         document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.target === view));
 
         const detail = view === 'view-details';
+        const canRefresh = detail || view === 'view-home';
         $('back-btn').classList.toggle('hidden', !detail);
-        $('refresh-btn').classList.toggle('hidden', !detail);
+        $('refresh-btn').classList.toggle('hidden', !canRefresh);
         $('header-title').classList.toggle('hidden', detail);
         $('header-sub').classList.toggle('hidden', !detail);
 
         if (!detail) {
             this.stopRefresh();
-            $('header-title').textContent = 'EasyETA';
+            this.cancelDetails();
+            $('header-title').textContent = this.effectiveStealth() ? I18n.t('header.stealth_title') : 'EasyETA';
             $('header-sub').textContent = '';
             $('header-sub').classList.remove('visible');
         }
-        if (view === 'view-home') this.renderHome();
+        if (view !== 'view-home') {
+            this.stopHomeRefresh();
+        }
+        if (view === 'view-home') {
+            this.renderHome();
+            this.startHomeRefresh();
+        }
         if (view === 'view-search') setTimeout(() => $('search-input').focus(), 50);
     }
 
     // ---------- home ----------
 
     async renderHome() {
+        this.renderSceneBar();
         await this.renderFavTabs();
         await this.renderFavorites();
         this.renderRecent();
+    }
+
+    renderSceneBar() {
+        const bar = $('scene-bar');
+        if (!bar) return;
+        const resolved = this.resolvedScene;
+        if (!resolved || (!resolved.scene && !resolved.isManual)) {
+            bar.classList.add('hidden');
+            return;
+        }
+        const isManual = Boolean(resolved.isManual);
+        const stealth = this.effectiveStealth();
+        const sceneName = resolved.scene ? resolved.scene.name : I18n.t('scene.all_routes');
+        const reasonIcons = { network: '🌐', location: '📍', time: '🕒', manual: '✋' };
+        const reasons = (resolved.matchedTriggers || [])
+            .map(t => `<span class="scene-reason">${stealth ? '' : `${reasonIcons[t] || ''} `}${escapeHtml(I18n.t(`scene.reason.${t}`))}</span>`)
+            .join('');
+        const displayName = isManual
+            ? `${I18n.t('scene.manual_label')} · ${sceneName}`
+            : (stealth ? sceneName : `⚡ ${sceneName}`);
+        const colorStyle = resolved.scene?.color ? `style="--scene-color:${escapeHtml(resolved.scene.color)}"` : '';
+
+        bar.classList.remove('hidden');
+        bar.innerHTML = `
+            <span class="scene-dot" ${colorStyle}></span>
+            <div class="scene-text">
+                <span class="scene-name">${escapeHtml(displayName)}</span>
+                <span class="scene-reasons">${reasons}</span>
+            </div>
+            ${isManual ? `<button type="button" id="resume-auto-btn" class="scene-auto-btn">${escapeHtml(I18n.t('scene.resume_auto'))}</button>` : ''}`;
+
+        const resumeBtn = $('resume-auto-btn');
+        if (resumeBtn) {
+            resumeBtn.addEventListener('click', async () => {
+                this.sceneOverride = { mode: 'auto' };
+                await Storage.saveSceneOverride(this.sceneOverride);
+                this.resolveActiveScene(true);
+                this.applyStealthMode(this.effectiveStealth());
+                await this.renderHome();
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            });
+        }
     }
 
     async renderFavTabs() {
@@ -138,23 +358,55 @@ class App {
         tabsEl.classList.remove('hidden');
         tabsEl.innerHTML = tabs.map(t => `
             <button class="tab-btn ${this.favTab === t.id ? 'active' : ''} ${t.active ? 'is-live' : ''}"
-                    data-fav-tab="${t.id}" ${t.color ? `style="--tab-color:${t.color}"` : ''}>
+                    data-fav-tab="${escapeHtml(t.id)}" ${t.color ? `style="--tab-color:${escapeHtml(t.color)}"` : ''}>
                 ${t.active ? '<span class="live-dot"></span>' : ''}${escapeHtml(t.name)}
             </button>`).join('');
 
         tabsEl.querySelectorAll('.tab-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                this.favTab = btn.dataset.favTab;
-                this.renderHome();
+            btn.addEventListener('click', async () => {
+                const targetId = btn.dataset.favTab;
+                this.favTab = targetId;
+                const autoResolved = SceneEngine.resolveScene(this.folders, this.favorites, this.detectedContext, null, { requireFavorites: true });
+                if (targetId === autoResolved.folderId) {
+                    this.sceneOverride = { mode: 'auto' };
+                } else {
+                    this.sceneOverride = {
+                        mode: 'manual',
+                        folderId: targetId,
+                        expiresAt: Date.now() + 2 * 3600 * 1000
+                    };
+                }
+                await Storage.saveSceneOverride(this.sceneOverride);
+                this.resolveActiveScene(false);
+                this.applyStealthMode(this.effectiveStealth());
+                await this.renderHome();
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
             });
         });
     }
 
-    async renderFavorites() {
-        const list = $('favorites-list');
-        const favs = this.favTab === 'all'
+    _visibleFavorites() {
+        return this.favTab === 'all'
             ? this.favorites
             : this.favorites.filter(f => f.folder === this.favTab);
+    }
+
+    _getCachedFavEtas(favId) {
+        const entry = this.favEtaCache.get(favId);
+        if (!entry || Date.now() - entry.fetchedAt > 90000) return null;
+        const now = Date.now();
+        const cutoff = now - 60000;
+        return (entry.etas || [])
+            .filter(e => e.ts == null || e.ts >= cutoff)
+            .map(e => e.ts && Number.isFinite(e.ts)
+                ? { ...e, minutes: Math.round((e.ts - now) / 60000) }
+                : e);
+    }
+
+    async renderFavorites() {
+        const list = $('favorites-list');
+        const favs = this._visibleFavorites();
+        this.homeSeq++;
 
         if (favs.length === 0) {
             list.innerHTML = `<div class="empty-state">
@@ -167,29 +419,73 @@ class App {
             return;
         }
 
-        list.innerHTML = favs.map(fav => `
-            <div class="list-item fav-row" data-id="${fav.id}">
-                <div class="route-badge ${fav.provider}">${escapeHtml(fav.route)}</div>
+        list.innerHTML = favs.map(fav => {
+            const destText = localized(fav.dest_tc, fav.dest_en) || fav.dest || '';
+            const stopText = localized(fav.stopNameTc, fav.stopName) || fav.stopName || '';
+            const title = fav.nickname ? fav.nickname : destText;
+            const subtitle = fav.nickname
+                ? `${destText ? `→ ${destText} · ` : ''}${stopText}`
+                : stopText;
+            const cached = this._getCachedFavEtas(fav.id);
+            return `
+            <div class="list-item fav-row" data-id="${escapeHtml(fav.id)}">
+                <div class="route-badge ${escapeHtml(fav.provider)}">${escapeHtml(fav.route)}</div>
                 <div class="list-content">
-                    <div class="list-title">${escapeHtml(localized(fav.dest_tc, fav.dest_en) || fav.dest || '')}</div>
-                    <div class="list-subtitle">${escapeHtml(localized(fav.stopNameTc, fav.stopName) || fav.stopName || '')}</div>
+                    <div class="list-title">${escapeHtml(title)}</div>
+                    <div class="list-subtitle">${escapeHtml(subtitle)}</div>
                 </div>
-                <div class="eta-chips" data-eta-for="${fav.id}"><span class="eta-chip muted">···</span></div>
-            </div>`).join('');
+                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${cached ? etaChips(cached) : etaSkeletonChips(2)}</div>
+            </div>`;
+        }).join('');
 
         list.querySelectorAll('.fav-row').forEach(row => {
-            row.addEventListener('click', async () => {
+            row.addEventListener('click', () => {
                 const fav = this.favorites.find(f => f.id === row.dataset.id);
-                if (fav) this.openDetails(this.variantOfFav(fav), { focusStop: fav.stopId });
+                if (fav) this.openDetails(this.variantOfFav(fav), { focusStop: fav.stopId, focusSeq: fav.stopSeq });
             });
         });
 
-        // ETAs land per favourite as they arrive, so the list is never blocked.
-        favs.forEach(async fav => {
-            const etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav));
+        this.refreshHomeEtas();
+    }
+
+    async refreshHomeEtas(options = {}) {
+        const list = $('favorites-list');
+        const favs = this._visibleFavorites();
+        if (!favs.length) return;
+        const seq = this.homeSeq;
+
+        await Promise.all(favs.map(async fav => {
+            let etas;
+            try {
+                etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, options);
+            } catch (_) {
+                return;
+            }
+            this.favEtaCache.set(fav.id, { etas, fetchedAt: Date.now() });
+            if (seq !== this.homeSeq || this.view !== 'view-home') return;
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
             if (slot) slot.innerHTML = etaChips(etas);
+        }));
+        if (seq === this.homeSeq) {
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        }
+    }
+
+    startHomeRefresh() {
+        this.stopHomeRefresh();
+        chrome.storage.sync.get('autoRefresh', ({ autoRefresh }) => {
+            if (autoRefresh === false) return;
+            if (this.view !== 'view-home') return;
+            this.homeRefreshTimer = setInterval(() => {
+                if (this.view !== 'view-home') return this.stopHomeRefresh();
+                this.refreshHomeEtas();
+            }, REFRESH_MS);
         });
+    }
+
+    stopHomeRefresh() {
+        if (this.homeRefreshTimer) clearInterval(this.homeRefreshTimer);
+        this.homeRefreshTimer = null;
     }
 
     renderRecent() {
@@ -203,7 +499,7 @@ class App {
             const shown = this.recentExpanded ? recents : recents.slice(0, 3);
             list.innerHTML = shown.map(r => `
                 <div class="list-item recent-row" data-route="${escapeHtml(r.route)}">
-                    <div class="route-badge ${r._provider || 'kmb'}">${escapeHtml(r.route)}</div>
+                    <div class="route-badge ${escapeHtml(r._provider || 'kmb')}">${escapeHtml(r.route)}</div>
                     <div class="list-content">
                         <div class="list-title">${escapeHtml(localized(r.dest_tc, r.dest_en) || '')}</div>
                         <div class="list-subtitle">${I18n.t('home.last_viewed', { date: new Date(r.searchedAt).toLocaleDateString() })}</div>
@@ -214,6 +510,7 @@ class App {
                 row.addEventListener('click', () => {
                     this.navigate('view-search');
                     $('search-input').value = row.dataset.route;
+                    $('search-clear').classList.remove('hidden');
                     this.runSearch(row.dataset.route);
                 });
             });
@@ -234,20 +531,40 @@ class App {
 
     // ---------- search ----------
 
+    _cancelSearchSchedule() {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        if (this.searchRaf) {
+            cancelAnimationFrame(this.searchRaf);
+            this.searchRaf = null;
+        }
+    }
+
     bindSearch() {
         const input = $('search-input');
         input.addEventListener('input', () => {
             const q = input.value.trim();
             $('search-clear').classList.toggle('hidden', !q);
-            clearTimeout(this.searchTimer);
+            this._cancelSearchSchedule();
+            this.searchSeq++;
             if (!q) {
                 $('search-results').innerHTML = this.searchHint();
                 return;
             }
-            this.searchTimer = setTimeout(() => this.runSearch(q), 280);
+            const isWarm = this.searchMode === 'stop' ? API._memo.has('kmbStops') : API.areRoutesWarm();
+            if (isWarm) {
+                this.searchRaf = requestAnimationFrame(() => {
+                    this.searchRaf = null;
+                    this.runSearch(q);
+                });
+            } else {
+                this.searchTimer = setTimeout(() => this.runSearch(q), 90);
+            }
         });
 
         $('search-clear').addEventListener('click', () => {
+            this._cancelSearchSchedule();
+            this.searchSeq++;
             input.value = '';
             $('search-clear').classList.add('hidden');
             $('search-results').innerHTML = this.searchHint();
@@ -257,6 +574,8 @@ class App {
         $('search-mode-toggle').addEventListener('click', (e) => {
             const btn = e.target.closest('.segment-btn');
             if (!btn) return;
+            this._cancelSearchSchedule();
+            this.searchSeq++;
             document.querySelectorAll('#search-mode-toggle .segment-btn').forEach(b => b.classList.toggle('active', b === btn));
             this.searchMode = btn.dataset.mode;
             input.placeholder = I18n.t(this.searchMode === 'stop' ? 'search.placeholder_stop' : 'search.placeholder');
@@ -275,61 +594,142 @@ class App {
     }
 
     async runSearch(query) {
+        const seq = ++this.searchSeq;
         const box = $('search-results');
-        box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
+        const isWarm = this.searchMode === 'stop' ? API._memo.has('kmbStops') : API.areRoutesWarm();
+        if (!isWarm) {
+            box.innerHTML = searchSkeletonHtml();
+        }
         try {
-            return this.searchMode === 'stop' ? await this.runStopSearch(query) : await this.runRouteSearch(query);
+            return this.searchMode === 'stop'
+                ? await this.runStopSearch(query, seq)
+                : await this.runRouteSearch(query, seq);
         } catch (e) {
+            if (seq !== this.searchSeq) return;
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.error', { message: escapeHtml(e.message) })}</p></div>`;
         }
     }
 
-    async runRouteSearch(query) {
+    _renderBoundRows(boundsEl, variants) {
+        boundsEl.innerHTML = '';
+        variants.forEach(v => {
+            const noteText = localized(v.note_tc, v.note_en);
+            const regTag = v._provider === 'gmb' && v.region
+                ? `<span class="region-tag">${escapeHtml(regionLabel(v.region))}</span>`
+                : '';
+            const row = document.createElement('div');
+            row.className = 'bound-row';
+            row.innerHTML = `
+                <div class="bound-dest">
+                    <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
+                    ${noteText ? `<span class="note">${escapeHtml(noteText)}</span>` : ''}
+                </div>
+                <div class="bound-orig">
+                    <span class="chip ${escapeHtml(v._provider)}">${PROVIDERS[v._provider] || escapeHtml(v._provider.toUpperCase())}</span>
+                    ${regTag}
+                    ${escapeHtml(localized(v.orig_tc, v.orig_en))}
+                </div>`;
+            row.addEventListener('click', () => this.openDetails(v));
+            boundsEl.appendChild(row);
+        });
+    }
+
+    async runRouteSearch(query, seq) {
         const box = $('search-results');
         const matches = await API.searchRoutes(query);
+        if (seq !== this.searchSeq) return;
+
         if (!matches.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results')}</p></div>`;
             return;
         }
 
         box.innerHTML = '';
-        for (const match of matches.slice(0, 8)) {
-            const variants = await API.getRouteVariants(match.route);
-            if (!variants.length) continue;
 
-            const group = document.createElement('div');
-            group.className = 'route-group';
-            group.innerHTML = `
-                <div class="route-group-head">
-                    <span class="route-code">${escapeHtml(match.route)}</span>
-                    <span class="chips">${match.providers.map(p => `<span class="chip ${p}">${PROVIDERS[p]}</span>`).join('')}</span>
-                </div>
-                <div class="route-bounds"></div>`;
-            const bounds = group.querySelector('.route-bounds');
+        const renderPage = async (offset) => {
+            const slice = matches.slice(offset, offset + SEARCH_PAGE_SIZE);
+            const frag = document.createDocumentFragment();
 
-            variants.forEach(v => {
-                const row = document.createElement('div');
-                row.className = 'bound-row';
-                row.innerHTML = `
-                    <div class="bound-dest">
-                        <span class="arrow">→</span> ${escapeHtml(localized(v.dest_tc, v.dest_en))}
-                        ${v.note_en ? `<span class="note">${escapeHtml(v.note_en)}</span>` : ''}
-                    </div>
-                    <div class="bound-orig">
-                        <span class="chip ${v._provider}">${PROVIDERS[v._provider]}</span>
-                        ${escapeHtml(localized(v.orig_tc, v.orig_en))}
-                    </div>`;
-                row.addEventListener('click', () => this.openDetails(v));
-                bounds.appendChild(row);
-            });
+            if (API.areRoutesWarm()) {
+                slice.forEach(match => {
+                    const { variants, pendingGmbRegions } = API.getInstantRouteVariants(match.route);
+                    if (!variants.length && !pendingGmbRegions.length) return;
 
-            box.appendChild(group);
-        }
+                    const group = document.createElement('div');
+                    group.className = 'route-group';
+                    group.innerHTML = `
+                        <div class="route-group-head">
+                            <span class="route-code">${escapeHtml(match.route)}</span>
+                            <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
+                        </div>
+                        <div class="route-bounds"></div>`;
+                    const bounds = group.querySelector('.route-bounds');
+                    this._renderBoundRows(bounds, variants);
+
+                    if (pendingGmbRegions.length > 0) {
+                        const placeholder = document.createElement('div');
+                        placeholder.className = 'bound-row skeleton-bound';
+                        placeholder.innerHTML = '<span class="skeleton-line medium shimmer"></span><span class="skeleton-line tiny shimmer"></span>';
+                        bounds.appendChild(placeholder);
+
+                        API.getRouteVariants(match.route).then(fullVariants => {
+                            if (seq !== this.searchSeq || !group.isConnected) return;
+                            if (!fullVariants.length) { group.remove(); return; }
+                            this._renderBoundRows(bounds, fullVariants);
+                        }).catch(() => {});
+                    }
+
+                    frag.appendChild(group);
+                });
+                box.appendChild(frag);
+            } else {
+                const variantLists = await Promise.all(slice.map(m => API.getRouteVariants(m.route)));
+                if (seq !== this.searchSeq) return;
+
+                slice.forEach((match, idx) => {
+                    const variants = variantLists[idx] || [];
+                    if (!variants.length) return;
+
+                    const group = document.createElement('div');
+                    group.className = 'route-group';
+                    group.innerHTML = `
+                        <div class="route-group-head">
+                            <span class="route-code">${escapeHtml(match.route)}</span>
+                            <span class="chips">${match.providers.map(p => `<span class="chip ${escapeHtml(p)}">${PROVIDERS[p] || escapeHtml(p.toUpperCase())}</span>`).join('')}</span>
+                        </div>
+                        <div class="route-bounds"></div>`;
+                    const bounds = group.querySelector('.route-bounds');
+                    this._renderBoundRows(bounds, variants);
+                    frag.appendChild(group);
+                });
+
+                box.appendChild(frag);
+            }
+
+            const nextOffset = offset + SEARCH_PAGE_SIZE;
+            if (nextOffset < matches.length) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'load-more-btn';
+                btn.textContent = I18n.t('home.show_more', { count: matches.length - nextOffset });
+                btn.addEventListener('click', async () => {
+                    btn.disabled = true;
+                    btn.textContent = I18n.t('search.searching');
+                    await renderPage(nextOffset);
+                    btn.remove();
+                });
+                box.appendChild(btn);
+            }
+        };
+
+        await renderPage(0);
     }
 
-    async runStopSearch(query) {
+    async runStopSearch(query, seq) {
         const box = $('search-results');
         const stops = await API.searchStops(query);
+        if (seq !== this.searchSeq) return;
+
         if (!stops.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results_stop')}</p></div>`;
             return;
@@ -355,10 +755,13 @@ class App {
 
     // Routes arriving at a stop, with their next buses.
     async openStop(stop) {
+        const seq = ++this.searchSeq;
         const box = $('search-results');
-        box.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('search.searching')}</span></div>`;
+        box.innerHTML = stopListSkeletonHtml(5);
 
         const etas = await API.getETA(stop.stop);
+        if (seq !== this.searchSeq) return;
+
         if (!etas.length) {
             box.innerHTML = `<div class="empty-state"><p>${I18n.t('search.no_results_stop')}</p></div>`;
             return;
@@ -366,8 +769,14 @@ class App {
 
         const byRoute = new Map();
         for (const e of etas) {
-            const key = `${e.route}|${e.dir}`;
-            if (!byRoute.has(key)) byRoute.set(key, { route: e.route, dir: e.dir, dest_tc: e.dest_tc, dest_en: e.dest_en, list: [] });
+            const st = String(e.service_type || '1');
+            const key = `${e.route}|${e.dir}|${st}`;
+            if (!byRoute.has(key)) {
+                byRoute.set(key, {
+                    route: e.route, dir: e.dir, service_type: st,
+                    dest_tc: e.dest_tc, dest_en: e.dest_en, list: []
+                });
+            }
             byRoute.get(key).list.push(e);
         }
 
@@ -388,9 +797,11 @@ class App {
             row.addEventListener('click', async () => {
                 const variants = await API.getRouteVariants(route.route);
                 const match = variants.find(v =>
-                    (v._provider === 'kmb' && v.dir === route.dir) ||
-                    (v._provider !== 'kmb' && v.dest_tc === route.dest_tc)
-                ) || variants[0];
+                    v._provider === 'kmb' && v.dir === route.dir &&
+                    (String(v.service_type) === route.service_type || (v.service_types || []).includes(route.service_type))
+                ) || variants.find(v => v._provider === 'kmb' && v.dir === route.dir)
+                  || variants.find(v => v._provider !== 'kmb' && v.dest_tc === route.dest_tc)
+                  || variants[0];
                 if (match) this.openDetails(match, { focusStop: stop.stop });
             });
             group.appendChild(row);
@@ -404,7 +815,7 @@ class App {
     async openDetails(variant, opts = {}) {
         this.variant = variant;
         this.navigate('view-details');
-        $('header-sub').textContent = `${PROVIDERS[variant._provider]} · ${localized(variant.orig_tc, variant.orig_en)} → ${localized(variant.dest_tc, variant.dest_en)}`;
+        $('header-sub').textContent = `${PROVIDERS[variant._provider] || variant._provider.toUpperCase()} · ${localized(variant.orig_tc, variant.orig_en)} → ${localized(variant.dest_tc, variant.dest_en)}`;
         $('header-sub').classList.add('visible');
         $('header-title').classList.add('hidden');
 
@@ -413,19 +824,44 @@ class App {
             _provider: variant._provider, dir: variant.dir
         }).catch(() => {});
 
-        await this.loadStops(variant, opts.focusStop);
+        await this.loadStops(variant, opts);
     }
 
-    async loadStops(variant, focusStop = null) {
+    _findFocusStop(focus) {
+        if (!focus || !this.stops.length) return null;
+        if (typeof focus === 'object') {
+            if (focus.focusSeq != null) {
+                const bySeq = this.stops.find(s =>
+                    s.seq === Number(focus.focusSeq) && (!focus.focusStop || s.id === String(focus.focusStop))
+                );
+                if (bySeq) return bySeq;
+            }
+            if (focus.focusStop != null) {
+                return this.stops.find(s => s.id === String(focus.focusStop)) || null;
+            }
+            return null;
+        }
+        return this.stops.find(s => s.id === String(focus)) ||
+            this.stops.find(s => s.seq === Number(focus)) || null;
+    }
+
+    async loadStops(variant, focus = null) {
+        this.stopRefresh();
+        this.cancelDetails();
+        const seq = ++this.detailsSeq;
         const container = $('stops-container');
+        const noteText = localized(variant.note_tc, variant.note_en);
         $('details-meta').innerHTML = `<div class="route-code">${escapeHtml(variant.route)}</div>
-            <div class="meta-line"><span class="chip ${variant._provider}">${PROVIDERS[variant._provider]}</span>
-            ${escapeHtml(localized(variant.orig_tc, variant.orig_en))} → ${escapeHtml(localized(variant.dest_tc, variant.dest_en))}</div>`;
-        container.innerHTML = `<div class="loading-container"><div class="spinner"></div><span>${I18n.t('details.loading')}</span></div>`;
+            <div class="meta-line"><span class="chip ${escapeHtml(variant._provider)}">${PROVIDERS[variant._provider] || escapeHtml(variant._provider.toUpperCase())}</span>
+            ${escapeHtml(localized(variant.orig_tc, variant.orig_en))} → ${escapeHtml(localized(variant.dest_tc, variant.dest_en))}${noteText ? ` · ${escapeHtml(noteText)}` : ''}</div>`;
+        container.innerHTML = stopListSkeletonHtml(6);
 
         try {
-            this.stops = await API.getRouteStops(variant);
+            const stops = await API.getRouteStops(variant);
+            if (seq !== this.detailsSeq || this.view !== 'view-details') return;
+            this.stops = stops;
         } catch (e) {
+            if (seq !== this.detailsSeq || this.view !== 'view-details') return;
             container.innerHTML = `<div class="empty-state"><p>${I18n.t('details.error_stops')}</p></div>`;
             return;
         }
@@ -435,8 +871,9 @@ class App {
             return;
         }
 
+        const targetStop = this._findFocusStop(focus);
         this.expanded.clear();
-        if (focusStop) this.expanded.add(Number(focusStop.seq) || focusStop);
+        if (targetStop) this.expanded.add(targetStop.seq);
 
         container.innerHTML = '<div class="stop-list"></div>';
         const list = container.querySelector('.stop-list');
@@ -451,7 +888,7 @@ class App {
                 <div class="stop-body">
                     <div class="stop-head">
                         <div class="stop-name">${escapeHtml(localized(stop.name_tc, stop.name_en))}</div>
-                        <div class="eta-chips" data-eta-seq="${stop.seq}"><span class="eta-chip muted">···</span></div>
+                        <div class="eta-chips" data-eta-seq="${stop.seq}">${etaSkeletonChips(2)}</div>
                         <button class="fav-btn" aria-label="${I18n.t('fav.add')}"></button>
                     </div>
                     <div class="stop-extra"></div>
@@ -468,18 +905,34 @@ class App {
         });
 
         this.paintStars();
-        await this.refreshEtas(variant);
 
-        if (focusStop) {
-            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(Number(focusStop.seq) || focusStop))}"]`);
-            if (row) row.scrollIntoView({ block: 'center' });
+        if (targetStop) {
+            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(targetStop.seq))}"]`);
+            if (row) {
+                row.classList.add('open', 'focused');
+                row.scrollIntoView({ block: 'center' });
+            }
+        }
+
+        await this.refreshEtas(variant, { prioritySeq: targetStop ? targetStop.seq : null });
+        if (seq !== this.detailsSeq || this.view !== 'view-details') return;
+
+        if (targetStop) {
+            const row = list.querySelector(`.stop-row[data-seq="${CSS.escape(String(targetStop.seq))}"]`);
+            if (row) this.renderStopExtra(row, targetStop, this.etaMap.get(targetStop.seq) || []);
         }
 
         this.startRefresh(variant);
     }
 
-    async refreshEtas(variant) {
+    async refreshEtas(variant, options = {}) {
+        this.cancelDetails();
+        const controller = new AbortController();
+        this.detailsAbort = controller;
+        const { signal } = controller;
+
         const paint = (map) => {
+            if (signal.aborted || this.view !== 'view-details' || variant !== this.variant) return;
             this.etaMap = map;
             this.stops.forEach(stop => {
                 const slot = document.querySelector(`[data-eta-seq="${stop.seq}"]`);
@@ -487,18 +940,30 @@ class App {
                 const etas = map.get(stop.seq) || [];
                 slot.innerHTML = etaChips(etas);
                 const row = slot.closest('.stop-row');
-                if (row && row.classList.contains('open')) this.renderStopExtra(row, stop, etas);
+                if (row && (row.classList.contains('open') || this.expanded.has(stop.seq))) {
+                    row.classList.add('open');
+                    this.renderStopExtra(row, stop, etas);
+                }
             });
         };
 
-        const map = await API.getRouteEtas(variant, this.stops, paint);
-        paint(map);
+        try {
+            const map = await API.getRouteEtas(variant, this.stops, paint, {
+                signal,
+                forceRefresh: Boolean(options.forceRefresh),
+                prioritySeq: options.prioritySeq ?? null
+            });
+            paint(map);
+        } finally {
+            if (this.detailsAbort === controller) this.detailsAbort = null;
+        }
     }
 
     startRefresh(variant) {
         this.stopRefresh();
         chrome.storage.sync.get('autoRefresh', ({ autoRefresh }) => {
             if (autoRefresh === false) return;
+            if (this.view !== 'view-details' || variant !== this.variant) return;
             this.refreshTimer = setInterval(() => {
                 if (this.view !== 'view-details') return this.stopRefresh();
                 this.refreshEtas(variant);
@@ -512,9 +977,12 @@ class App {
     }
 
     toggleStop(row, stop) {
-        row.classList.toggle('open');
-        if (row.classList.contains('open')) {
+        const isOpen = row.classList.toggle('open');
+        if (isOpen) {
+            this.expanded.add(stop.seq);
             this.renderStopExtra(row, stop, this.etaMap.get(stop.seq) || []);
+        } else {
+            this.expanded.delete(stop.seq);
         }
     }
 
@@ -524,12 +992,15 @@ class App {
             extra.innerHTML = `<div class="stop-empty">${I18n.t('details.no_scheduled')}</div>`;
             return;
         }
-        extra.innerHTML = etas.map(e => `
+        extra.innerHTML = etas.map(e => {
+            const rmk = localized(e.remark_tc, e.remark_en);
+            return `
             <div class="eta-detail">
-                <span class="eta-time">${e.time}</span>
+                <span class="eta-time">${escapeHtml(e.time)}</span>
                 <span class="eta-min">${e.minutes <= 0 ? I18n.t('details.arriving') : `${e.minutes} min`}</span>
-                ${e.remark_tc ? `<span class="eta-remark">${escapeHtml(I18n.getLang() === 'zh-HK' ? e.remark_tc : e.remark_en)}</span>` : ''}
-            </div>`).join('');
+                ${rmk ? `<span class="eta-remark">${escapeHtml(rmk)}</span>` : ''}
+            </div>`;
+        }).join('');
     }
 
     paintStars() {
@@ -538,7 +1009,7 @@ class App {
             const stopId = row.dataset.stopId;
             const on = this.favorites.some(f =>
                 f.stopId === stopId && f.route === this.variant.route &&
-                f.provider === this.variant._provider && f.dir === this.variant.dir
+                f.provider === this.variant._provider && String(f.dir) === String(this.variant.dir)
             );
             row.classList.toggle('is-fav', on);
             row.querySelector('.fav-btn').innerHTML =
@@ -550,15 +1021,25 @@ class App {
 
     async toggleFavorite(row, variant, stop) {
         const stopId = stop.id;
+        const popStar = () => {
+            const btn = row?.querySelector('.fav-btn');
+            if (!btn) return;
+            btn.classList.remove('star-pop');
+            void btn.offsetWidth;
+            btn.classList.add('star-pop');
+        };
+
         const existing = this.favorites.find(f =>
             f.stopId === stopId && f.route === variant.route &&
-            f.provider === variant._provider && f.dir === variant.dir
+            f.provider === variant._provider && String(f.dir) === String(variant.dir)
         );
 
         if (existing) {
             this.favorites = this.favorites.filter(f => f !== existing);
-            await Storage.saveFavorites(this.favorites);
             this.paintStars();
+            popStar();
+            await Storage.saveFavorites(this.favorites);
+            chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
             return;
         }
 
@@ -569,8 +1050,10 @@ class App {
             id: `${variant._provider}-${variant.route}-${variant.dir}-${stopId}`,
             route: variant.route,
             stopId,
+            stopSeq: stop.seq,
             stopName: localized(stop.name_tc, stop.name_en),
             stopNameTc: stop.name_tc,
+            nickname: '',
             dest_tc: variant.dest_tc,
             dest_en: variant.dest_en,
             orig_tc: variant.orig_tc,
@@ -578,13 +1061,15 @@ class App {
             provider: variant._provider,
             dir: variant.dir,
             service_type: variant.service_type,
+            ...(variant.service_types ? { service_types: variant.service_types } : {}),
             route_id: variant.route_id,
             region: variant.region,
             folder: folder || undefined
         });
-        await Storage.saveFavorites(this.favorites);
         this.paintStars();
-        chrome.runtime.sendMessage({ action: 'refreshFavourites' });
+        popStar();
+        await Storage.saveFavorites(this.favorites);
+        chrome.runtime.sendMessage({ action: 'refreshFavourites' }).catch(() => {});
     }
 
     chooseFolder() {
@@ -594,8 +1079,8 @@ class App {
             const modal = $('app-modal');
             $('modal-title').textContent = I18n.t('fav.choose_folder');
             $('modal-message').innerHTML = `<div class="folder-list">${this.folders.map(f => `
-                <button class="folder-option" data-folder="${f.id}">
-                    <span class="folder-dot" style="background:${f.color || 'var(--primary-color)'}"></span>${escapeHtml(f.name)}
+                <button class="folder-option" data-folder="${escapeHtml(f.id)}">
+                    <span class="folder-dot" style="background:${escapeHtml(f.color || 'var(--primary-color)')}"></span>${escapeHtml(f.name)}
                 </button>`).join('')}</div>`;
             $('modal-actions').innerHTML = `<button class="modal-btn" data-act="cancel">${I18n.t('modal.cancel')}</button>`;
 
@@ -620,6 +1105,32 @@ class App {
     renderSettings() {
         const list = $('settings-list');
         list.innerHTML = `
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.stealth_mode')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.stealth_mode_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-stealth"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.toolbar_badge')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.toolbar_badge_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-badge"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.floating_widget')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.floating_widget_desc')}</div>
+                </div>
+                <select class="lang-select setting-select-compact" id="set-floating">
+                    <option value="off">${I18n.t('floating.off')}</option>
+                    <option value="approaching">${I18n.t('floating.approaching')}</option>
+                    <option value="active_scene">${I18n.t('floating.active_scene')}</option>
+                    <option value="always">${I18n.t('floating.always')}</option>
+                </select>
+            </div>
             <div class="list-item">
                 <div class="list-content">
                     <div class="list-title">${I18n.t('settings.dark_mode')}</div>
@@ -652,6 +1163,31 @@ class App {
                 <svg class="icon icon-sm chevron" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-right"/></svg>
             </div>`;
 
+        const stealth = $('set-stealth');
+        stealth.checked = Boolean(this.stealthMode);
+        stealth.addEventListener('change', () => {
+            this.toggleStealthMode(stealth.checked);
+        });
+
+        const badge = $('set-badge');
+        badge.checked = this.settings.toolbarBadge !== false;
+        badge.addEventListener('change', async () => {
+            this.settings = { ...this.settings, toolbarBadge: badge.checked };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+
+        const floating = $('set-floating');
+        floating.value = this.settings.floatingWidget?.mode || 'off';
+        floating.addEventListener('change', async () => {
+            this.settings = {
+                ...this.settings,
+                floatingWidget: { ...(this.settings.floatingWidget || {}), mode: floating.value }
+            };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+
         const dark = $('set-dark');
         chrome.storage.sync.get('theme', ({ theme }) => { dark.checked = theme === 'dark'; });
         dark.addEventListener('change', () => {
@@ -664,10 +1200,12 @@ class App {
         lang.value = I18n.getLang();
         lang.addEventListener('change', async () => {
             await I18n.setLang(lang.value);
+            this.settings = { ...this.settings, language: lang.value };
             this.renderSettings();
             this.bindStaticI18n();
             await this.renderHome();
             $('search-results').innerHTML = this.searchHint();
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
 
         const auto = $('set-refresh');
@@ -675,6 +1213,14 @@ class App {
         auto.addEventListener('change', () => {
             chrome.storage.sync.set({ autoRefresh: auto.checked });
             Storage.getSettings().then(settings => Storage.saveSettings({ ...settings, autoRefresh: auto.checked }));
+            if (!auto.checked) {
+                this.stopRefresh();
+                this.stopHomeRefresh();
+            } else if (this.view === 'view-details' && this.variant) {
+                this.startRefresh(this.variant);
+            } else if (this.view === 'view-home') {
+                this.startHomeRefresh();
+            }
         });
 
         $('open-options').addEventListener('click', () => chrome.runtime.openOptionsPage());
@@ -683,8 +1229,16 @@ class App {
     bindStaticI18n() {
         I18n.applyToDocument();
         $('search-input').placeholder = I18n.t(this.searchMode === 'stop' ? 'search.placeholder_stop' : 'search.placeholder');
+        if (!$('search-input').value.trim()) {
+            $('search-results').innerHTML = this.searchHint();
+        }
+        if (this.view !== 'view-details') {
+            $('header-title').textContent = this.effectiveStealth() ? I18n.t('header.stealth_title') : 'EasyETA';
+        }
+        const stealthBtn = $('stealth-btn');
+        if (stealthBtn) stealthBtn.title = I18n.t('stealth.tooltip');
         if (this.variant) {
-            $('header-sub').textContent = `${PROVIDERS[this.variant._provider]} · ${localized(this.variant.orig_tc, this.variant.orig_en)} → ${localized(this.variant.dest_tc, this.variant.dest_en)}`;
+            $('header-sub').textContent = `${PROVIDERS[this.variant._provider] || this.variant._provider.toUpperCase()} · ${localized(this.variant.orig_tc, this.variant.orig_en)} → ${localized(this.variant.dest_tc, this.variant.dest_en)}`;
         }
     }
 }
@@ -693,6 +1247,11 @@ class App {
 
 function localized(tc, en) {
     return I18n.getLang() === 'zh-HK' ? (tc || en || '') : (en || tc || '');
+}
+
+function regionLabel(region) {
+    const lang = I18n.getLang() === 'zh-HK' ? 'zh-HK' : 'en';
+    return GMB_REGIONS[lang][region] || region || '';
 }
 
 function escapeHtml(text) {
@@ -711,14 +1270,45 @@ function etaChips(etas) {
     }).join('');
 }
 
+function etaSkeletonChips(count = 2) {
+    return '<span class="eta-skeleton shimmer"></span>'.repeat(count);
+}
+
+function searchSkeletonHtml(count = 3) {
+    return Array.from({ length: count }, () => `
+        <div class="skeleton-card">
+            <span class="skeleton-line short shimmer"></span>
+            <span class="skeleton-line medium shimmer"></span>
+        </div>`).join('');
+}
+
+function stopListSkeletonHtml(count = 6) {
+    const rows = Array.from({ length: count }, () => `
+        <div class="stop-skeleton-row">
+            <span class="stop-skeleton-dot shimmer"></span>
+            <div class="list-content"><span class="skeleton-line medium shimmer"></span></div>
+            <div class="eta-chips">${etaSkeletonChips(2)}</div>
+        </div>`).join('');
+    return `<div class="stop-list">${rows}</div>`;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     window.app = new App();
     window.app.init();
 });
 
 chrome.runtime.onMessage.addListener((message) => {
-    if (window.app && (message.action === 'refreshFavourites' || message.action === 'refreshFolders')) {
+    if (!window.app) return;
+    if (message.action === 'stealthChanged') {
+        window.app.stealthMode = Boolean(message.stealthMode);
+        window.app.settings = { ...window.app.settings, stealthMode: window.app.stealthMode };
+        window.app.applyStealthMode(window.app.effectiveStealth());
+        return;
+    }
+    if (message.action === 'refreshFavourites' || message.action === 'refreshFolders') {
         window.app.loadData().then(() => {
+            window.app.resolveActiveScene(false);
+            window.app.applyStealthMode(window.app.effectiveStealth());
             if (window.app.view === 'view-home') window.app.renderHome();
             else window.app.paintStars();
         });

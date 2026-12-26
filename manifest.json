@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "EasyETA_HK",
-  "version": "1.2.0",
-  "description": "Smart Hong Kong public transport ETA checker with advanced rule programming and notifications",
+  "name": "__MSG_appName__",
+  "version": "1.3.0",
+  "description": "__MSG_appDesc__",
   "default_locale": "en",
   
   "action": {
@@ -15,6 +15,10 @@
     }
   },
 
+  "side_panel": {
+    "default_path": "popup/popup.html"
+  },
+
   "background": {
     "service_worker": "background/service-worker.js"
   },
@@ -22,13 +26,34 @@
   "permissions": [
     "storage",
     "alarms",
-    "notifications"
+    "notifications",
+    "sidePanel",
+    "geolocation"
   ],
 
   "host_permissions": [
     "https://data.etabus.gov.hk/*",
     "https://data.etagmb.gov.hk/*",
-    "https://rt.data.gov.hk/*"
+    "https://rt.data.gov.hk/*",
+    "https://ipwho.is/*",
+    "https://api.ipify.org/*"
+  ],
+
+  "commands": {
+    "toggle-stealth": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Toggle Stealth Mode (低調返工模式)"
+    }
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/floating-eta.js"],
+      "run_at": "document_idle"
+    }
   ],
 
   "options_page": "options/options.html",

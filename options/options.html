@@ -24,7 +24,7 @@
             </button>
             <button class="nav-tab" data-tab="rules">
                 <span class="nav-icon"><svg class="icon" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-bell"/></svg></span>
-                <span class="nav-label">Rules</span>
+                <span class="nav-label" data-i18n="options.rules">Rules</span>
             </button>
             <button class="nav-tab" data-tab="settings">
                 <span class="nav-icon"><svg class="icon" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-settings"/></svg></span>
@@ -46,13 +46,14 @@
              <section id="favoritesTab" class="tab-pane active">
                 <!-- Combined Folder and Favorites Management -->
                 <div class="section-header">
-                    <span class="section-title" data-i18n="options.folders_favorites">Folders & Favorites</span>
+                    <span class="section-title" data-i18n="options.smart_scenes">Smart Scenes & Favorites</span>
                     <div class="header-actions">
                         <button id="manageFolderPriorityBtn" class="btn-secondary" data-i18n="options.priority_order">Priority Order</button>
-                        <button id="addFolderBtn" class="btn-secondary" data-i18n="options.add_folder">Add Folder</button>
+                        <button id="addFolderBtn" class="btn-secondary" data-i18n="options.add_scene">Add Scene</button>
                         <button id="addFavouriteBtn" class="btn-primary" data-i18n="options.add_favourite">Add Favourite</button>
                     </div>
                 </div>
+                <div id="liveContextBar" class="live-context-bar"></div>
                 <div class="section-group">
                     <div id="foldersAndFavoritesList">
                         <div class="empty-state">
@@ -67,8 +68,8 @@
             <!-- Notification Rules -->
             <section id="rulesTab" class="tab-pane">
                 <div class="section-header">
-                    <span class="section-title">Notification Rules</span>
-                    <button id="addRuleBtn" class="btn-primary">Add Rule</button>
+                    <span class="section-title" data-i18n="rules.title">Notification Rules</span>
+                    <button id="addRuleBtn" class="btn-primary" data-i18n="rules.add">Add Rule</button>
                 </div>
                 <div class="section-group"><div id="rulesList"></div></div>
             </section>
@@ -96,7 +97,7 @@
                             <div class="list-subtitle" data-i18n="settings.language_desc">Choose display language</div>
                         </div>
                         <div class="list-trailing">
-                            <select class="lang-select" id="setting-lang" style="padding:6px 10px;border:1px solid var(--separator-color);border-radius:8px;background:var(--surface-color);color:var(--text-primary);font-size:13px;font-family:inherit;cursor:pointer;">
+                            <select class="lang-select" id="setting-lang" style="width: auto; border-radius: 9999px; padding: 7px 14px;">
                                 <option value="en">English</option>
                                 <option value="zh-HK">繁體中文</option>
                             </select>
@@ -115,18 +116,60 @@
                     </div>
                     <div class="list-item">
                         <div class="list-content">
+                            <div class="list-title" data-i18n="settings.stealth_mode">Stealth Work Mode</div>
+                            <div class="list-subtitle" data-i18n="settings.stealth_mode_desc">Monochrome understated layout for discreet checking (Alt+Shift+S)</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn" id="setting-stealth-mode" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.toolbar_badge">Toolbar Icon Countdown</div>
+                            <div class="list-subtitle" data-i18n="settings.toolbar_badge_desc">Show next bus minutes on the extension icon and hover tooltip</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-toolbar-badge" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.floating_widget">Webpage Mini ETA Bar</div>
+                            <div class="list-subtitle" data-i18n="settings.floating_widget_desc">Discreet corner pill on webpages for the active scene</div>
+                        </div>
+                        <div class="list-trailing setting-controls-inline">
+                            <select class="lang-select" id="setting-floating-mode" style="width: auto; border-radius: 9999px; padding: 7px 14px;">
+                                <option value="off" data-i18n="floating.off">Off</option>
+                                <option value="approaching" data-i18n="floating.approaching">When arriving soon</option>
+                                <option value="active_scene" data-i18n="floating.active_scene">Active scene only</option>
+                                <option value="always" data-i18n="floating.always">Always show</option>
+                            </select>
+                            <label class="floating-threshold-wrap" title="Minutes threshold">
+                                <span>≤</span>
+                                <input type="number" id="setting-floating-threshold" min="1" max="30" value="8">
+                                <span>m</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
                             <div class="list-title" data-i18n="options.test_notification">Test Notification</div>
                             <div class="list-subtitle" data-i18n="options.test_notification_desc">Send a test notification to verify functionality</div>
                         </div>
                         <div class="list-trailing">
                              <button id="testNotificationBtn" class="btn-secondary" data-i18n="options.test">Test</button>
+                             <span id="testNotificationStatus" class="inline-feedback"></span>
                         </div>
                     </div>
                     <div class="list-item">
                         <div class="list-content">
                             <div class="list-title" data-i18n="options.version">Version</div>
                         </div>
-                        <div class="list-trailing">1.2.0</div>
+                        <div class="list-trailing">1.3.0</div>
                     </div>
                     <div class="list-item" id="clear-data-btn">
                         <div class="list-content">
@@ -195,7 +238,7 @@
                  <div class="section-group" style="text-align: center; padding: 40px;">
                     <h2 style="margin-bottom: 10px;"><svg class="icon icon-inline" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-bus"/></svg> EasyETA_HK</h2>
                     <p style="color: var(--text-secondary); margin-bottom: 20px;">Version 1.2.0</p>
-                    <p data-i18n="about.description">A fast, privacy-focused Hong Kong bus tracker supporting KMB, CTB, and GMB.</p>
+                    <p data-i18n="about.description">A fast, privacy-focused Hong Kong bus tracker supporting KMB, CTB, GMB, and NLB.</p>
                 </div>
             </section>
         </main>
@@ -204,17 +247,87 @@
     <!-- Rule Editor Modal -->
     <div id="ruleEditor" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wizardTitle">
         <div class="modal-content large-wizard">
-            <div class="modal-header"><h3 id="wizardTitle">New ETA notification</h3><button class="close-btn" aria-label="Close">×</button></div>
+            <div class="modal-header"><h3 id="wizardTitle" data-i18n="wizard.new_title">New ETA Notification</h3><button class="close-btn" aria-label="Close">×</button></div>
             <div class="modal-body wizard-body">
-                <div class="wizard-progress"><div class="step active" data-step="1">1. Route & stop</div><div class="step" data-step="2">2. Trigger</div><div class="step" data-step="3">3. Schedule</div></div>
-                <div id="step-1" class="wizard-step active">
-                    <div class="form-group"><label class="form-label" for="routeSearchInput">Search route</label><input type="search" id="routeSearchInput" class="form-input" placeholder="e.g. 968, 1A" autocomplete="off"><div id="routeResults" class="results-list hidden"></div></div>
-                    <div id="route-dir-selection" class="hidden"><div class="form-group"><label class="form-label" for="routeDirectionSelect">Operator and direction</label><select id="routeDirectionSelect" class="form-select"></select></div><div class="form-group"><label class="form-label" for="routeStopSelect">Stop</label><select id="routeStopSelect" class="form-select" disabled></select></div></div>
+                <div class="wizard-progress">
+                    <div class="step active" data-step="1" data-i18n="wizard.step1">1. Route & stop</div>
+                    <div class="step" data-step="2" data-i18n="wizard.step2">2. Trigger</div>
+                    <div class="step" data-step="3" data-i18n="wizard.step3">3. Schedule</div>
                 </div>
-                <div id="step-2" class="wizard-step hidden"><h4 class="step-title">When should we notify you?</h4><div class="trigger-option"><input type="radio" name="triggerType" id="trig-eta" value="eta" checked><label for="trig-eta">When next bus is within</label><select id="triggerMinutes" class="form-select inline-select"><option value="1">1 minute</option><option value="3">3 minutes</option><option value="5" selected>5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option></select></div><div class="trigger-option"><input type="radio" name="triggerType" id="trig-arrive" value="arriving"><label for="trig-arrive">When bus is arriving (1 minute)</label></div></div>
-                <div id="step-3" class="wizard-step hidden"><h4 class="step-title">Active schedule</h4><p class="step-desc">Choose when the alert should be active.</p><div class="form-group"><label class="form-label">Time range</label><div style="display:flex;align-items:center;gap:10px"><input type="time" id="startTime" class="form-input" value="00:00"><span>to</span><input type="time" id="endTime" class="form-input" value="23:59"></div></div><div class="form-group"><label class="form-label">Days</label><div class="days-selector">${[['1','Mon'],['2','Tue'],['3','Wed'],['4','Thu'],['5','Fri'],['6','Sat'],['0','Sun']].map(([v,d])=>`<label><input type="checkbox" value="${v}" checked> ${d}</label>`).join('')}</div></div><div class="form-group"><label class="form-label" for="finalRuleName">Rule name (optional)</label><input type="text" id="finalRuleName" class="form-input" maxlength="60" placeholder="Morning commute"></div></div>
+                <div id="step-1" class="wizard-step active">
+                    <div class="form-group">
+                        <label class="form-label" for="routeSearchInput" data-i18n="wizard.search_route">Search route</label>
+                        <input type="search" id="routeSearchInput" class="form-input" data-i18n-placeholder="options.placeholder_route" placeholder="e.g. 968, 1A" autocomplete="off">
+                        <div id="routeResults" class="results-list hidden"></div>
+                    </div>
+                    <div id="route-dir-selection" class="hidden">
+                        <div class="form-group">
+                            <label class="form-label" for="routeDirectionSelect" data-i18n="wizard.operator_dir">Operator and direction</label>
+                            <select id="routeDirectionSelect" class="form-select"></select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="routeStopSelect" data-i18n="wizard.stop">Stop</label>
+                            <select id="routeStopSelect" class="form-select" disabled></select>
+                        </div>
+                    </div>
+                </div>
+                <div id="step-2" class="wizard-step hidden">
+                    <h4 class="step-title" data-i18n="wizard.when_notify">When should we notify you?</h4>
+                    <div class="trigger-option">
+                        <input type="radio" name="triggerType" id="trig-eta" value="eta" checked>
+                        <label for="trig-eta" data-i18n="wizard.within">When next bus is within</label>
+                        <select id="triggerMinutes" class="form-select inline-select">
+                            <option value="1">1 min</option>
+                            <option value="3">3 min</option>
+                            <option value="5" selected>5 min</option>
+                            <option value="10">10 min</option>
+                            <option value="15">15 min</option>
+                        </select>
+                    </div>
+                    <div class="trigger-option">
+                        <input type="radio" name="triggerType" id="trig-arrive" value="arriving">
+                        <label for="trig-arrive" data-i18n="wizard.arriving">When bus is arriving (1 minute)</label>
+                    </div>
+                </div>
+                <div id="step-3" class="wizard-step hidden">
+                    <h4 class="step-title" data-i18n="wizard.schedule_title">Active schedule</h4>
+                    <p class="step-desc" data-i18n="wizard.schedule_desc">Choose when the alert should be active.</p>
+                    <div class="form-group">
+                        <label class="form-label" data-i18n="wizard.time_range">Time range</label>
+                        <div style="display:flex;align-items:center;gap:10px">
+                            <input type="time" id="startTime" class="form-input" value="00:00">
+                            <span data-i18n="wizard.to">to</span>
+                            <input type="time" id="endTime" class="form-input" value="23:59">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" data-i18n="wizard.days">Days</label>
+                        <div class="days-selector">
+                            <label><input type="checkbox" value="1" checked> <span data-i18n="day.mon">Mon</span></label>
+                            <label><input type="checkbox" value="2" checked> <span data-i18n="day.tue">Tue</span></label>
+                            <label><input type="checkbox" value="3" checked> <span data-i18n="day.wed">Wed</span></label>
+                            <label><input type="checkbox" value="4" checked> <span data-i18n="day.thu">Thu</span></label>
+                            <label><input type="checkbox" value="5" checked> <span data-i18n="day.fri">Fri</span></label>
+                            <label><input type="checkbox" value="6" checked> <span data-i18n="day.sat">Sat</span></label>
+                            <label><input type="checkbox" value="0" checked> <span data-i18n="day.sun">Sun</span></label>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="finalRuleName" data-i18n="wizard.rule_name">Rule name (optional)</label>
+                        <input type="text" id="finalRuleName" class="form-input" maxlength="60" data-i18n-placeholder="wizard.rule_name_placeholder" placeholder="Morning commute">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="customRuleMessage" data-i18n="wizard.custom_msg">Custom message (optional)</label>
+                        <input type="text" id="customRuleMessage" class="form-input" maxlength="160" data-i18n-placeholder="wizard.custom_msg_placeholder" placeholder="{{route}} in {{eta.next}} min at {{stopName}}">
+                        <small class="form-hint" data-i18n="wizard.custom_msg_hint">Variables: {{route}}, {{eta.next}}, {{eta.time}}, {{stopName}}</small>
+                    </div>
+                </div>
             </div>
-            <div class="modal-footer wizard-footer"><button id="prevStepBtn" class="btn-secondary hidden">Back</button><button id="nextStepBtn" class="btn-primary" disabled>Next</button><button id="finishStepBtn" class="btn-primary hidden" disabled>Create rule</button></div>
+            <div class="modal-footer wizard-footer">
+                <button id="prevStepBtn" class="btn-secondary hidden" data-i18n="wizard.back">Back</button>
+                <button id="nextStepBtn" class="btn-primary" disabled data-i18n="wizard.next">Next</button>
+                <button id="finishStepBtn" class="btn-primary hidden" disabled data-i18n="wizard.create">Create rule</button>
+            </div>
         </div>
     </div>
 
@@ -222,6 +335,7 @@
     <script src="../scripts/i18n.js"></script>
     <script src="../scripts/api.js"></script>
     <script src="../scripts/rule-engine.js"></script>
+    <script src="../scripts/scene-engine.js"></script>
     <script src="../scripts/import-export.js"></script>
     <script src="options.js"></script>
 </body>
