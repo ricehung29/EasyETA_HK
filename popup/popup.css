@@ -1062,3 +1062,183 @@ input:checked + .slider::before { transform: translateX(18px); }
   .stop-list { padding: 4px 6px; }
   .stop-head { gap: 5px; }
 }
+
+/* ---------- header actions & Smart Scene bar ---------- */
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.header-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary-color);
+  border-color: rgba(10, 102, 255, 0.25);
+}
+
+.scene-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--surface-color);
+  border: 1px solid var(--separator-color);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.scene-bar.hidden { display: none !important; }
+
+.scene-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--scene-color, var(--primary-color));
+  flex: 0 0 auto;
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.scene-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.scene-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scene-reasons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.scene-reason {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.scene-auto-btn {
+  flex: 0 0 auto;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary-color);
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity var(--transition);
+}
+.scene-auto-btn:hover { opacity: 0.85; }
+
+.setting-select-compact {
+  max-width: 138px;
+}
+
+/* ---------- Stealth Work Mode (discreet monochrome notes layout) ---------- */
+
+body.stealth-mode .header-title::after { display: none; }
+body.stealth-mode .header-title {
+  font-weight: 600;
+  font-size: 16px;
+  color: var(--text-secondary);
+}
+body.stealth-mode #stealth-btn.active {
+  background: var(--surface-alt);
+  color: var(--text-primary);
+  border-color: var(--separator-color);
+}
+body.stealth-mode .scene-dot {
+  background: var(--text-tertiary);
+  box-shadow: none;
+}
+body.stealth-mode .scene-bar {
+  box-shadow: none;
+  padding: 6px 10px;
+  border-radius: 12px;
+  color: var(--text-secondary);
+}
+body.stealth-mode .scene-name,
+body.stealth-mode .scene-reasons {
+  filter: grayscale(1);
+  opacity: 0.8;
+}
+body.stealth-mode .scene-auto-btn {
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+}
+body.stealth-mode .tab-btn.active {
+  background: var(--surface-alt) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--separator-color);
+  box-shadow: none;
+}
+body.stealth-mode .list-item {
+  padding: 8px 11px;
+}
+body.stealth-mode .route-badge,
+body.stealth-mode .route-badge.ctb,
+body.stealth-mode .route-badge.gmb,
+body.stealth-mode .route-badge.nlb {
+  min-width: 40px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-alt);
+  color: var(--text-primary);
+  border: 1px solid var(--separator-color);
+  box-shadow: none;
+}
+body.stealth-mode .chip,
+body.stealth-mode .chip.kmb,
+body.stealth-mode .chip.ctb,
+body.stealth-mode .chip.gmb,
+body.stealth-mode .chip.nlb {
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+  border: 1px solid var(--separator-color);
+}
+body.stealth-mode .eta-chip,
+body.stealth-mode .eta-chip.soon,
+body.stealth-mode .eta-chip.now {
+  background: var(--surface-alt);
+  color: var(--text-primary);
+  font-weight: 600;
+  border: 1px solid var(--separator-color);
+}
+body.stealth-mode .eta-chip.now {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+body.stealth-mode .stop-row.is-fav .stop-dot {
+  border-color: var(--text-primary);
+  background: var(--text-primary);
+}
+body.stealth-mode .stop-row.is-fav .fav-btn { color: var(--text-primary); }
+body.stealth-mode .eta-time { color: var(--text-primary); }
+body.stealth-mode .nav-item.active {
+  background: var(--surface-alt);
+  color: var(--text-primary);
+}
+body.stealth-mode [data-section="recent"],
+body.stealth-mode #recent-list {
+  opacity: 0.72;
+}
+

@@ -7,7 +7,7 @@ const swPath = require.resolve('../background/service-worker.js');
 const swCode = fs.readFileSync(swPath, 'utf8');
 
 // Static sanity checks
-assert.match(swCode, /importScripts\('\.\.\/scripts\/storage\.js', '\.\.\/scripts\/api\.js', '\.\.\/scripts\/rule-engine\.js'\)/);
+assert.match(swCode, /importScripts\('\.\.\/scripts\/storage\.js', '\.\.\/scripts\/api\.js', '\.\.\/scripts\/rule-engine\.js', '\.\.\/scripts\/scene-engine\.js'\)/);
 assert.match(swCode, /API\.getStopRouteEtas\(rule\.stopId, variant, rule\.stopSeq \?\? null\)/);
 assert.match(swCode, /RuleEngine\.isWithinSchedule\(rule, context\.currentTime\)/);
 assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
@@ -15,13 +15,20 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
 (async () => {
     const notifications = [];
     const createdAlarms = [];
+    const badgeState = { text: '', color: '', title: '', textColor: '' };
     let existingAlarm = { name: 'checkRules' };
     let messageHandler = null;
-    const fakeStorage = { rules: [], settings: {}, stats: {} };
+    const fakeStorage = {
+        rules: [],
+        favorites: [],
+        folders: [],
+        settings: { stealthMode: false, toolbarBadge: true, language: 'zh-HK' },
+        stats: {}
+    };
 
     const sandbox = {
         console: { log: () => {}, warn: () => {}, error: () => {} },
-        Date, Math, Object, Array, Number, String, Boolean, JSON, Map, Set, Promise, Error,
+        Date, Math, Object, Array, Number, String, Boolean, JSON, Map, Set, Promise, Error, Intl, RegExp,
         setTimeout, clearTimeout,
         importScripts: (...scripts) => {
             for (const rel of scripts) {
@@ -32,10 +39,11 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
         chrome: {
             runtime: {
                 getURL: (p) => `chrome-extension://test/${p}`,
-                getManifest: () => ({ version: '1.2.0' }),
+                getManifest: () => ({ version: '1.3.0' }),
                 onInstalled: { addListener: () => {} },
                 onStartup: { addListener: () => {} },
-                onMessage: { addListener: (fn) => { messageHandler = fn; } }
+                onMessage: { addListener: (fn) => { messageHandler = fn; } },
+                sendMessage: async () => {}
             },
             alarms: {
                 get: async (name) => (existingAlarm?.name === name ? existingAlarm : undefined),
@@ -49,10 +57,15 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
                 onClosed: { addListener: () => {} },
                 onButtonClicked: { addListener: () => {} }
             },
+            commands: {
+                onCommand: { addListener: () => {} }
+            },
             action: {
                 openPopup: async () => { throw new Error('No window'); },
-                setBadgeText: async () => {},
-                setBadgeBackgroundColor: async () => {}
+                setBadgeText: async ({ text }) => { badgeState.text = text; },
+                setBadgeBackgroundColor: async ({ color }) => { badgeState.color = color; },
+                setBadgeTextColor: async ({ color }) => { badgeState.textColor = color; },
+                setTitle: async ({ title }) => { badgeState.title = title; }
             },
             tabs: {
                 query: async () => [],
@@ -123,6 +136,39 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
     assert.ok(Array.isArray(nOpts.items) && nOpts.items.length === 2);
     assert.strictEqual(typeof nOpts.items[0].message, 'string');
     assert.ok(nOpts.items[0].message.includes('3 min'));
+
+    // Smart Scene badge/tooltip + stealth color + sceneSnapshot persistence
+    fakeStorage.folders = [{
+        id: 'office',
+        name: '公司放工',
+        color: '#0A66FF',
+        networkRules: { enabled: true, ips: ['203.198.45.*'] }
+    }];
+    fakeStorage.favorites = [{
+        id: 'kmb-968-O-S1',
+        route: '968',
+        provider: 'kmb',
+        dir: 'O',
+        stopId: 'S1',
+        nickname: '返工站',
+        folder: 'office'
+    }];
+    fakeStorage.detectedContext = {
+        network: { ip: '203.198.45.22', org: 'HKT', updatedAt: Date.now() }
+    };
+
+    const snap = await ctx.syncSceneAndBadge();
+    assert.strictEqual(snap.sceneId, 'office');
+    assert.strictEqual(badgeState.text, '3m');
+    assert.strictEqual(badgeState.color, '#D97706'); // 3 min -> soon amber
+    assert.ok(badgeState.title.includes('968 返工站: 3分, 12分'));
+    assert.strictEqual(fakeStorage.sceneSnapshot.sceneName, '公司放工');
+
+    // Toggle Stealth Mode -> muted slate badge color and low-key tooltip
+    fakeStorage.settings.stealthMode = true;
+    await ctx.syncSceneAndBadge();
+    assert.strictEqual(badgeState.color, '#475569');
+    assert.ok(badgeState.title.startsWith('ETA · 公司放工'));
 
     console.log('service-worker.selftest: all checks passed');
 })().catch(err => { console.error(err); process.exit(1); });

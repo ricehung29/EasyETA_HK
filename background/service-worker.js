@@ -1,7 +1,7 @@
 // Background Service Worker
 // Handles alarms, notifications, and rule evaluation
 
-importScripts('../scripts/storage.js', '../scripts/api.js', '../scripts/rule-engine.js');
+importScripts('../scripts/storage.js', '../scripts/api.js', '../scripts/rule-engine.js', '../scripts/scene-engine.js');
 
 // Initialize on installation
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -15,6 +15,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
             console.log('Extension updated to version', chrome.runtime.getManifest().version);
         }
         await setupRuleChecking();
+        await syncSceneAndBadge();
     } catch (error) {
         console.error('Error during extension installation:', error);
     }
@@ -23,6 +24,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup.addListener(async () => {
     try {
         await setupRuleChecking();
+        await syncSceneAndBadge();
     } catch (error) {
         console.error('Error during browser startup:', error);
     }
@@ -55,6 +57,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         
         if (alarm.name === 'checkRules') {
             await checkAllRules();
+            await syncSceneAndBadge();
         }
     } catch (error) {
         console.error('Error handling alarm:', error);
@@ -384,12 +387,209 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
         case 'refreshFavourites':
         case 'refreshFolders':
+            syncSceneAndBadge().catch(() => {});
+            return false;
+
+        case 'syncSceneBadge':
+            syncSceneAndBadge({
+                forceRefresh: Boolean(request.forceRefresh),
+                forceNetwork: Boolean(request.forceNetwork)
+            }).then(snapshot => {
+                sendResponse({ success: true, snapshot });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
+        case 'getSceneSnapshot':
+            (async () => {
+                const cached = await Storage.get('sceneSnapshot');
+                if (cached && cached.updatedAt && (Date.now() - cached.updatedAt < 45000)) {
+                    return cached;
+                }
+                return await syncSceneAndBadge();
+            })().then(snapshot => {
+                sendResponse({ success: true, snapshot });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
+        case 'detectNetwork':
+            refreshNetworkContextIfNeeded(true).then(network => {
+                sendResponse({ success: true, network });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
+        case 'toggleStealth':
+            (async () => {
+                const settings = await Storage.getSettings();
+                const next = typeof request.stealthMode === 'boolean' ? request.stealthMode : !settings.stealthMode;
+                await Storage.saveSettings({ ...settings, stealthMode: next });
+                await syncSceneAndBadge();
+                return next;
+            })().then(stealthMode => {
+                sendResponse({ success: true, stealthMode });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
+        case 'openPopupOrTab':
+            openExtensionUi();
+            sendResponse({ success: true });
             return false;
             
         default:
             sendResponse({ error: 'Unknown action' });
     }
 });
+
+// Refresh public network fingerprint only when forced or when a scene uses network rules
+async function refreshNetworkContextIfNeeded(force = false) {
+    const folders = await Storage.getFolders();
+    const detected = await Storage.getDetectedContext();
+    const anyNet = folders.some(f => f?.networkRules?.enabled);
+    if (!force && !anyNet) {
+        return detected.network || null;
+    }
+    const cur = detected.network;
+    if (!force && cur?.updatedAt && (Date.now() - cur.updatedAt < 5 * 60 * 1000)) {
+        return cur;
+    }
+    try {
+        const network = await SceneEngine.detectPublicNetwork();
+        await Storage.saveDetectedContext({ network });
+        return network;
+    } catch (error) {
+        console.warn('Network detection failed:', error.message || error);
+        return cur || null;
+    }
+}
+
+// Resolve active Smart Scene, refresh top route ETAs, update toolbar badge/tooltip, and save snapshot
+async function syncSceneAndBadge(options = {}) {
+    const [folders, favorites, settings, sceneOverride] = await Promise.all([
+        Storage.getFolders(),
+        Storage.getFavorites(),
+        Storage.getSettings(),
+        Storage.getSceneOverride()
+    ]);
+
+    if (options.forceNetwork || folders.some(f => f?.networkRules?.enabled)) {
+        await refreshNetworkContextIfNeeded(Boolean(options.forceNetwork));
+    }
+    const detectedContext = await Storage.getDetectedContext();
+
+    const resolved = SceneEngine.resolveScene(folders, favorites, detectedContext, sceneOverride, {
+        requireFavorites: true
+    });
+    const effectiveStealth = Boolean(settings.stealthMode || resolved.scene?.autoStealth);
+
+    const targetFavs = (resolved.scene
+        ? favorites.filter(f => f.folder === resolved.scene.id)
+        : favorites
+    ).slice(0, 5);
+
+    const itemsWithEtas = await Promise.all(targetFavs.map(async (fav) => {
+        try {
+            const variant = {
+                _provider: fav.provider,
+                route: fav.route,
+                dir: fav.dir,
+                service_type: fav.service_type,
+                ...(fav.service_types ? { service_types: fav.service_types } : {}),
+                route_id: fav.route_id,
+                region: fav.region
+            };
+            const etas = await API.getStopRouteEtas(fav.stopId, variant, fav.stopSeq ?? null, {
+                forceRefresh: Boolean(options.forceRefresh)
+            });
+            return { fav, etas };
+        } catch (_) {
+            return { fav, etas: [] };
+        }
+    }));
+
+    const updatedTimeStr = new Date().toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZone: 'Asia/Hong_Kong'
+    });
+
+    const snapshot = {
+        updatedAt: Date.now(),
+        updatedTimeStr,
+        sceneId: resolved.folderId,
+        sceneName: resolved.scene?.name || null,
+        sceneColor: resolved.scene?.color || null,
+        isManual: resolved.isManual,
+        matchedTriggers: resolved.matchedTriggers,
+        stealthMode: effectiveStealth,
+        items: itemsWithEtas.map(({ fav, etas }) => ({
+            id: fav.id,
+            route: fav.route,
+            provider: fav.provider,
+            nickname: fav.nickname || '',
+            dest_tc: fav.dest_tc || '',
+            dest_en: fav.dest_en || '',
+            stopNameTc: fav.stopNameTc || fav.stopName || '',
+            stopName: fav.stopName || '',
+            etas: (etas || []).slice(0, 3).map(e => ({ minutes: e.minutes, time: e.time }))
+        }))
+    };
+
+    await Storage.set('sceneSnapshot', snapshot);
+
+    if (chrome.action) {
+        if (settings.toolbarBadge !== false && itemsWithEtas.length > 0) {
+            const badge = SceneEngine.pickBadgeEta(resolved.scene, itemsWithEtas, effectiveStealth);
+            await chrome.action.setBadgeText({ text: badge.text });
+            if (badge.text) {
+                await chrome.action.setBadgeBackgroundColor({ color: badge.color });
+                if (chrome.action.setBadgeTextColor) {
+                    await chrome.action.setBadgeTextColor({ color: '#FFFFFF' });
+                }
+            }
+            if (chrome.action.setTitle) {
+                const title = SceneEngine.formatHoverTooltip({
+                    scene: resolved.scene,
+                    matchedTriggers: resolved.matchedTriggers,
+                    items: itemsWithEtas,
+                    stealthMode: effectiveStealth,
+                    lang: settings.language || 'zh-HK',
+                    updatedTimeStr
+                });
+                await chrome.action.setTitle({ title });
+            }
+        } else {
+            await chrome.action.setBadgeText({ text: '' });
+            if (chrome.action.setTitle) {
+                await chrome.action.setTitle({ title: effectiveStealth ? 'ETA' : 'EasyETA_HK' });
+            }
+        }
+    }
+
+    return snapshot;
+}
+
+if (chrome.commands?.onCommand) {
+    chrome.commands.onCommand.addListener(async (command) => {
+        if (command === 'toggle-stealth') {
+            try {
+                const settings = await Storage.getSettings();
+                const next = !settings.stealthMode;
+                await Storage.saveSettings({ ...settings, stealthMode: next });
+                await syncSceneAndBadge();
+                chrome.runtime.sendMessage({ action: 'stealthChanged', stealthMode: next }).catch(() => {});
+            } catch (error) {
+                console.error('Failed to toggle stealth command:', error);
+            }
+        }
+    });
+}
 
 // Test a rule without saving it
 async function testRule(rule, sendPreviewNotification = false) {
@@ -438,6 +638,10 @@ async function refreshETA(stopId) {
 // Ensure alarm exists when service worker starts
 setupRuleChecking().catch(error => {
     console.error('Failed to setup rule checking:', error);
+});
+
+syncSceneAndBadge().catch(error => {
+    console.error('Failed to sync initial scene badge:', error);
 });
 
 console.log('EasyETA_HK service worker loaded');

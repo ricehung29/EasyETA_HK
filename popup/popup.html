@@ -16,14 +16,20 @@
                 <h1 id="header-title" class="header-title">EasyETA</h1>
                 <div id="header-sub" class="header-sub hidden"></div>
             </div>
-            <button id="refresh-btn" class="header-btn" aria-label="Refresh">
-                <svg class="icon" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-refresh"/></svg>
-            </button>
+            <div class="header-actions">
+                <button id="stealth-btn" class="header-btn" aria-label="Stealth Mode" title="Stealth Mode (Alt+S)">
+                    <svg class="icon" viewBox="0 0 24 24"><use id="stealth-icon-use" href="../icons/sprite.svg#icon-eye-off"/></svg>
+                </button>
+                <button id="refresh-btn" class="header-btn" aria-label="Refresh">
+                    <svg class="icon" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-refresh"/></svg>
+                </button>
+            </div>
         </header>
 
         <main class="main-content">
             <!-- HOME -->
             <section id="view-home" class="view active">
+                <div id="scene-bar" class="scene-bar hidden"></div>
                 <div id="fav-tabs" class="tab-group"></div>
                 <div id="favorites-list" class="section-group"></div>
                 <div class="section-title" data-section="recent">
@@ -91,6 +97,7 @@
     <script src="../scripts/storage.js"></script>
     <script src="../scripts/i18n.js"></script>
     <script src="../scripts/api.js"></script>
+    <script src="../scripts/scene-engine.js"></script>
     <script src="popup.js"></script>
 </body>
 </html>

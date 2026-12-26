@@ -255,16 +255,41 @@ const Storage = {
         return await this.set('rules', rules);
     },
 
+    async getDetectedContext() {
+        return (await this.get('detectedContext')) || {};
+    },
+
+    async saveDetectedContext(patch = {}) {
+        const cur = await this.getDetectedContext();
+        const next = { ...cur, ...patch };
+        await this.set('detectedContext', next);
+        return next;
+    },
+
+    async getSceneOverride() {
+        return (await this.get('sceneOverride')) || { mode: 'auto' };
+    },
+
+    async saveSceneOverride(override) {
+        const value = override || { mode: 'auto' };
+        await this.set('sceneOverride', value);
+        return value;
+    },
+
     /**
      * Get settings
      * @returns {Promise<Object>} Settings object
      */
     async getSettings() {
         const settings = await this.get('settings');
-        const sync = await chrome.storage.sync.get(['theme', 'language', 'autoRefresh']);
-        const result = { ...this.getDefaultSettings(), ...(settings || {}) };
-        for (const key of ['theme', 'language', 'autoRefresh']) if (sync[key] !== undefined) result[key] = sync[key];
-        result.notifications = { ...this.getDefaultSettings().notifications, ...(settings?.notifications || {}) };
+        const sync = await chrome.storage.sync.get(['theme', 'language', 'autoRefresh', 'stealthMode']);
+        const defaults = this.getDefaultSettings();
+        const result = { ...defaults, ...(settings || {}) };
+        for (const key of ['theme', 'language', 'autoRefresh', 'stealthMode']) {
+            if (sync[key] !== undefined) result[key] = sync[key];
+        }
+        result.notifications = { ...defaults.notifications, ...(settings?.notifications || {}) };
+        result.floatingWidget = { ...defaults.floatingWidget, ...(settings?.floatingWidget || {}) };
         return result;
     },
 
@@ -276,7 +301,9 @@ const Storage = {
     async saveSettings(settings) {
         const ok = await this.set('settings', settings);
         const sync = {};
-        for (const key of ['theme', 'language', 'autoRefresh']) if (settings[key] !== undefined) sync[key] = settings[key];
+        for (const key of ['theme', 'language', 'autoRefresh', 'stealthMode']) {
+            if (settings[key] !== undefined) sync[key] = settings[key];
+        }
         if (Object.keys(sync).length) await chrome.storage.sync.set(sync);
         return ok;
     },
@@ -289,6 +316,13 @@ const Storage = {
         return {
             theme: 'light',
             language: 'en',
+            stealthMode: false,
+            toolbarBadge: true,
+            floatingWidget: {
+                mode: 'off', // 'off' | 'approaching' | 'active_scene' | 'always'
+                thresholdMinutes: 8,
+                position: 'bottom-right'
+            },
             notifications: {
                 sound: true,
                 vibrate: false,

@@ -46,13 +46,14 @@
              <section id="favoritesTab" class="tab-pane active">
                 <!-- Combined Folder and Favorites Management -->
                 <div class="section-header">
-                    <span class="section-title" data-i18n="options.folders_favorites">Folders & Favorites</span>
+                    <span class="section-title" data-i18n="options.smart_scenes">Smart Scenes & Favorites</span>
                     <div class="header-actions">
                         <button id="manageFolderPriorityBtn" class="btn-secondary" data-i18n="options.priority_order">Priority Order</button>
-                        <button id="addFolderBtn" class="btn-secondary" data-i18n="options.add_folder">Add Folder</button>
+                        <button id="addFolderBtn" class="btn-secondary" data-i18n="options.add_scene">Add Scene</button>
                         <button id="addFavouriteBtn" class="btn-primary" data-i18n="options.add_favourite">Add Favourite</button>
                     </div>
                 </div>
+                <div id="liveContextBar" class="live-context-bar"></div>
                 <div class="section-group">
                     <div id="foldersAndFavoritesList">
                         <div class="empty-state">
@@ -115,6 +116,47 @@
                     </div>
                     <div class="list-item">
                         <div class="list-content">
+                            <div class="list-title" data-i18n="settings.stealth_mode">Stealth Work Mode</div>
+                            <div class="list-subtitle" data-i18n="settings.stealth_mode_desc">Monochrome understated layout for discreet checking (Alt+Shift+S)</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn" id="setting-stealth-mode" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.toolbar_badge">Toolbar Icon Countdown</div>
+                            <div class="list-subtitle" data-i18n="settings.toolbar_badge_desc">Show next bus minutes on the extension icon and hover tooltip</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-toolbar-badge" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.floating_widget">Webpage Mini ETA Bar</div>
+                            <div class="list-subtitle" data-i18n="settings.floating_widget_desc">Discreet corner pill on webpages for the active scene</div>
+                        </div>
+                        <div class="list-trailing setting-controls-inline">
+                            <select class="lang-select" id="setting-floating-mode" style="width: auto; border-radius: 9999px; padding: 7px 14px;">
+                                <option value="off" data-i18n="floating.off">Off</option>
+                                <option value="approaching" data-i18n="floating.approaching">When arriving soon</option>
+                                <option value="active_scene" data-i18n="floating.active_scene">Active scene only</option>
+                                <option value="always" data-i18n="floating.always">Always show</option>
+                            </select>
+                            <label class="floating-threshold-wrap" title="Minutes threshold">
+                                <span>≤</span>
+                                <input type="number" id="setting-floating-threshold" min="1" max="30" value="8">
+                                <span>m</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
                             <div class="list-title" data-i18n="options.test_notification">Test Notification</div>
                             <div class="list-subtitle" data-i18n="options.test_notification_desc">Send a test notification to verify functionality</div>
                         </div>
@@ -127,7 +169,7 @@
                         <div class="list-content">
                             <div class="list-title" data-i18n="options.version">Version</div>
                         </div>
-                        <div class="list-trailing">1.2.0</div>
+                        <div class="list-trailing">1.3.0</div>
                     </div>
                     <div class="list-item" id="clear-data-btn">
                         <div class="list-content">
@@ -293,6 +335,7 @@
     <script src="../scripts/i18n.js"></script>
     <script src="../scripts/api.js"></script>
     <script src="../scripts/rule-engine.js"></script>
+    <script src="../scripts/scene-engine.js"></script>
     <script src="../scripts/import-export.js"></script>
     <script src="options.js"></script>
 </body>

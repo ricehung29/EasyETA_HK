@@ -14,6 +14,11 @@ class App {
     constructor() {
         this.favorites = [];
         this.folders = [];
+        this.settings = {};
+        this.detectedContext = {};
+        this.sceneOverride = { mode: 'auto' };
+        this.resolvedScene = null;
+        this.stealthMode = false;
         this.view = 'view-home';
         this.searchMode = 'route';
         this.searchTimer = null;
@@ -40,15 +45,11 @@ class App {
         this.bindSearch();
         this.bindHeader();
         await I18n.init();
+        await this.loadData();
+        this.resolveActiveScene(true);
+        this.applyStealthMode(this.effectiveStealth());
         this.bindStaticI18n();
         this.renderSettings();
-        await this.loadData();
-
-        // Auto-select the highest-priority active folder that actually has favourites.
-        const activeFolder = this.getActiveFolders().find(f =>
-            this.favorites.some(fav => fav.folder === f.id)
-        );
-        if (activeFolder) this.favTab = activeFolder.id;
 
         if (location.hash === '#search') {
             this.navigate('view-search');
@@ -58,8 +59,9 @@ class App {
             this.startHomeRefresh();
         }
 
-        // Pre-warm static route indices after the first paint.
+        // Pre-warm static route indices and refresh context probes after first paint.
         setTimeout(() => API.prewarm(), 30);
+        setTimeout(() => this.probeContextInBackground(), 120);
     }
 
     detectFluidMode() {
@@ -76,31 +78,91 @@ class App {
     // ---------- data ----------
 
     async loadData() {
-        this.favorites = (await Storage.getFavorites()) || [];
-        this.folders = (await Storage.getFolders()) || [];
+        const [favorites, folders, settings, detectedContext, sceneOverride] = await Promise.all([
+            Storage.getFavorites(),
+            Storage.getFolders(),
+            Storage.getSettings(),
+            Storage.getDetectedContext(),
+            Storage.getSceneOverride()
+        ]);
+        this.favorites = favorites || [];
+        this.folders = folders || [];
+        this.settings = settings || Storage.getDefaultSettings();
+        this.detectedContext = detectedContext || {};
+        this.sceneOverride = sceneOverride || { mode: 'auto' };
+        this.stealthMode = Boolean(this.settings.stealthMode);
+    }
+
+    effectiveStealth() {
+        return Boolean(this.stealthMode || this.resolvedScene?.scene?.autoStealth);
+    }
+
+    resolveActiveScene(applyTab = false) {
+        this.resolvedScene = SceneEngine.resolveScene(
+            this.folders,
+            this.favorites,
+            this.detectedContext,
+            this.sceneOverride,
+            { requireFavorites: true }
+        );
+        if (applyTab) {
+            this.favTab = this.resolvedScene.folderId || 'all';
+        }
+        return this.resolvedScene;
     }
 
     getActiveFolders() {
-        const now = new Date();
-        const day = now.toLocaleDateString('en', { weekday: 'long' }).toLowerCase();
-        const time = now.toTimeString().slice(0, 5);
-        return this.folders
-            .filter(f => {
-                const t = f.timeslot;
-                if (!t) return false;
-                if (t.perday) {
-                    const d = t.perday[day];
-                    if (!d) return false;
-                    return d.start <= d.end
-                        ? (time >= d.start && time <= d.end)
-                        : (time >= d.start || time <= d.end);
+        const evals = this.resolvedScene?.evaluations
+            || this.folders.map(f => SceneEngine.evaluateFolder(f, this.detectedContext));
+        return evals
+            .filter(e => e.active)
+            .sort((a, b) => (b.score - a.score) || ((a.folder.priority || 999) - (b.folder.priority || 999)))
+            .map(e => e.folder);
+    }
+
+    probeContextInBackground() {
+        const needsNet = this.folders.some(f => f?.networkRules?.enabled);
+        if (needsNet && (!this.detectedContext?.network || Date.now() - (this.detectedContext.network.updatedAt || 0) > 5 * 60 * 1000)) {
+            chrome.runtime.sendMessage({ action: 'detectNetwork' }).then(res => {
+                if (res?.success && res.network) {
+                    const prevId = this.resolvedScene?.folderId;
+                    this.detectedContext = { ...this.detectedContext, network: res.network };
+                    this.resolveActiveScene(false);
+                    if (!this.resolvedScene.isManual && this.resolvedScene.folderId !== prevId) {
+                        this.favTab = this.resolvedScene.folderId;
+                        this.applyStealthMode(this.effectiveStealth());
+                        if (this.view === 'view-home') this.renderHome();
+                    } else if (this.view === 'view-home') {
+                        this.renderSceneBar();
+                    }
                 }
-                if (!(t.days || []).includes(day)) return false;
-                return t.startTime <= t.endTime
-                    ? (time >= t.startTime && time <= t.endTime)
-                    : (time >= t.startTime || time <= t.endTime);
-            })
-            .sort((a, b) => (a.priority || 999) - (b.priority || 999));
+            }).catch(() => {});
+        }
+
+        const needsLoc = this.folders.some(f => f?.locationRule?.enabled);
+        const loc = this.detectedContext?.location;
+        const locFresh = loc && (loc.pinned || (Date.now() - (loc.updatedAt || 0) < 5 * 60 * 1000));
+        if (needsLoc && !locFresh && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(async (pos) => {
+                const location = {
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy,
+                    updatedAt: Date.now()
+                };
+                await Storage.saveDetectedContext({ location });
+                const prevId = this.resolvedScene?.folderId;
+                this.detectedContext = { ...this.detectedContext, location };
+                this.resolveActiveScene(false);
+                if (!this.resolvedScene.isManual && this.resolvedScene.folderId !== prevId) {
+                    this.favTab = this.resolvedScene.folderId;
+                    this.applyStealthMode(this.effectiveStealth());
+                    if (this.view === 'view-home') this.renderHome();
+                } else if (this.view === 'view-home') {
+                    this.renderSceneBar();
+                }
+            }, () => {}, { timeout: 4000, maximumAge: 180000 });
+        }
     }
 
     variantOfFav(fav) {
@@ -134,8 +196,46 @@ class App {
         });
     }
 
+    applyStealthMode(on) {
+        document.body.classList.toggle('stealth-mode', Boolean(on));
+        const btn = $('stealth-btn');
+        if (btn) {
+            btn.classList.toggle('active', Boolean(on));
+            btn.title = I18n.t('stealth.tooltip');
+        }
+        const iconUse = $('stealth-icon-use');
+        if (iconUse) {
+            iconUse.setAttribute('href', `../icons/sprite.svg#icon-${on ? 'eye' : 'eye-off'}`);
+        }
+        if (this.view !== 'view-details') {
+            $('header-title').textContent = on ? I18n.t('header.stealth_title') : 'EasyETA';
+        }
+        const toggle = $('set-stealth');
+        if (toggle) toggle.checked = Boolean(this.stealthMode);
+        if (this.view === 'view-home') this.renderSceneBar();
+    }
+
+    async toggleStealthMode(forceVal) {
+        const next = typeof forceVal === 'boolean' ? forceVal : !this.stealthMode;
+        this.stealthMode = next;
+        this.settings = { ...this.settings, stealthMode: next };
+        this.applyStealthMode(this.effectiveStealth());
+        await Storage.saveSettings(this.settings);
+        chrome.runtime.sendMessage({ action: 'toggleStealth', stealthMode: next }).catch(() => {});
+    }
+
     bindHeader() {
         $('back-btn').addEventListener('click', () => this.navigate('view-home'));
+        const stealthBtn = $('stealth-btn');
+        if (stealthBtn) {
+            stealthBtn.addEventListener('click', () => this.toggleStealthMode());
+        }
+        document.addEventListener('keydown', (e) => {
+            if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                this.toggleStealthMode();
+            }
+        });
         $('refresh-btn').addEventListener('click', async () => {
             const btn = $('refresh-btn');
             if (btn.classList.contains('spinning')) return;
@@ -174,7 +274,7 @@ class App {
         if (!detail) {
             this.stopRefresh();
             this.cancelDetails();
-            $('header-title').textContent = 'EasyETA';
+            $('header-title').textContent = this.effectiveStealth() ? I18n.t('header.stealth_title') : 'EasyETA';
             $('header-sub').textContent = '';
             $('header-sub').classList.remove('visible');
         }
@@ -191,9 +291,52 @@ class App {
     // ---------- home ----------
 
     async renderHome() {
+        this.renderSceneBar();
         await this.renderFavTabs();
         await this.renderFavorites();
         this.renderRecent();
+    }
+
+    renderSceneBar() {
+        const bar = $('scene-bar');
+        if (!bar) return;
+        const resolved = this.resolvedScene;
+        if (!resolved || (!resolved.scene && !resolved.isManual)) {
+            bar.classList.add('hidden');
+            return;
+        }
+        const isManual = Boolean(resolved.isManual);
+        const stealth = this.effectiveStealth();
+        const sceneName = resolved.scene ? resolved.scene.name : I18n.t('scene.all_routes');
+        const reasonIcons = { network: '🌐', location: '📍', time: '🕒', manual: '✋' };
+        const reasons = (resolved.matchedTriggers || [])
+            .map(t => `<span class="scene-reason">${stealth ? '' : `${reasonIcons[t] || ''} `}${escapeHtml(I18n.t(`scene.reason.${t}`))}</span>`)
+            .join('');
+        const displayName = isManual
+            ? `${I18n.t('scene.manual_label')} · ${sceneName}`
+            : (stealth ? sceneName : `⚡ ${sceneName}`);
+        const colorStyle = resolved.scene?.color ? `style="--scene-color:${escapeHtml(resolved.scene.color)}"` : '';
+
+        bar.classList.remove('hidden');
+        bar.innerHTML = `
+            <span class="scene-dot" ${colorStyle}></span>
+            <div class="scene-text">
+                <span class="scene-name">${escapeHtml(displayName)}</span>
+                <span class="scene-reasons">${reasons}</span>
+            </div>
+            ${isManual ? `<button type="button" id="resume-auto-btn" class="scene-auto-btn">${escapeHtml(I18n.t('scene.resume_auto'))}</button>` : ''}`;
+
+        const resumeBtn = $('resume-auto-btn');
+        if (resumeBtn) {
+            resumeBtn.addEventListener('click', async () => {
+                this.sceneOverride = { mode: 'auto' };
+                await Storage.saveSceneOverride(this.sceneOverride);
+                this.resolveActiveScene(true);
+                this.applyStealthMode(this.effectiveStealth());
+                await this.renderHome();
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            });
+        }
     }
 
     async renderFavTabs() {
@@ -220,9 +363,24 @@ class App {
             </button>`).join('');
 
         tabsEl.querySelectorAll('.tab-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                this.favTab = btn.dataset.favTab;
-                this.renderHome();
+            btn.addEventListener('click', async () => {
+                const targetId = btn.dataset.favTab;
+                this.favTab = targetId;
+                const autoResolved = SceneEngine.resolveScene(this.folders, this.favorites, this.detectedContext, null, { requireFavorites: true });
+                if (targetId === autoResolved.folderId) {
+                    this.sceneOverride = { mode: 'auto' };
+                } else {
+                    this.sceneOverride = {
+                        mode: 'manual',
+                        folderId: targetId,
+                        expiresAt: Date.now() + 2 * 3600 * 1000
+                    };
+                }
+                await Storage.saveSceneOverride(this.sceneOverride);
+                this.resolveActiveScene(false);
+                this.applyStealthMode(this.effectiveStealth());
+                await this.renderHome();
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
             });
         });
     }
@@ -308,6 +466,9 @@ class App {
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
             if (slot) slot.innerHTML = etaChips(etas);
         }));
+        if (seq === this.homeSeq) {
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        }
     }
 
     startHomeRefresh() {
@@ -946,6 +1107,32 @@ class App {
         list.innerHTML = `
             <div class="list-item">
                 <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.stealth_mode')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.stealth_mode_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-stealth"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.toolbar_badge')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.toolbar_badge_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-badge"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.floating_widget')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.floating_widget_desc')}</div>
+                </div>
+                <select class="lang-select setting-select-compact" id="set-floating">
+                    <option value="off">${I18n.t('floating.off')}</option>
+                    <option value="approaching">${I18n.t('floating.approaching')}</option>
+                    <option value="active_scene">${I18n.t('floating.active_scene')}</option>
+                    <option value="always">${I18n.t('floating.always')}</option>
+                </select>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
                     <div class="list-title">${I18n.t('settings.dark_mode')}</div>
                     <div class="list-subtitle">${I18n.t('settings.dark_mode_desc')}</div>
                 </div>
@@ -976,6 +1163,31 @@ class App {
                 <svg class="icon icon-sm chevron" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-right"/></svg>
             </div>`;
 
+        const stealth = $('set-stealth');
+        stealth.checked = Boolean(this.stealthMode);
+        stealth.addEventListener('change', () => {
+            this.toggleStealthMode(stealth.checked);
+        });
+
+        const badge = $('set-badge');
+        badge.checked = this.settings.toolbarBadge !== false;
+        badge.addEventListener('change', async () => {
+            this.settings = { ...this.settings, toolbarBadge: badge.checked };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+
+        const floating = $('set-floating');
+        floating.value = this.settings.floatingWidget?.mode || 'off';
+        floating.addEventListener('change', async () => {
+            this.settings = {
+                ...this.settings,
+                floatingWidget: { ...(this.settings.floatingWidget || {}), mode: floating.value }
+            };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+
         const dark = $('set-dark');
         chrome.storage.sync.get('theme', ({ theme }) => { dark.checked = theme === 'dark'; });
         dark.addEventListener('change', () => {
@@ -988,10 +1200,12 @@ class App {
         lang.value = I18n.getLang();
         lang.addEventListener('change', async () => {
             await I18n.setLang(lang.value);
+            this.settings = { ...this.settings, language: lang.value };
             this.renderSettings();
             this.bindStaticI18n();
             await this.renderHome();
             $('search-results').innerHTML = this.searchHint();
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
 
         const auto = $('set-refresh');
@@ -1018,6 +1232,11 @@ class App {
         if (!$('search-input').value.trim()) {
             $('search-results').innerHTML = this.searchHint();
         }
+        if (this.view !== 'view-details') {
+            $('header-title').textContent = this.effectiveStealth() ? I18n.t('header.stealth_title') : 'EasyETA';
+        }
+        const stealthBtn = $('stealth-btn');
+        if (stealthBtn) stealthBtn.title = I18n.t('stealth.tooltip');
         if (this.variant) {
             $('header-sub').textContent = `${PROVIDERS[this.variant._provider] || this.variant._provider.toUpperCase()} · ${localized(this.variant.orig_tc, this.variant.orig_en)} → ${localized(this.variant.dest_tc, this.variant.dest_en)}`;
         }
@@ -1079,8 +1298,17 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 chrome.runtime.onMessage.addListener((message) => {
-    if (window.app && (message.action === 'refreshFavourites' || message.action === 'refreshFolders')) {
+    if (!window.app) return;
+    if (message.action === 'stealthChanged') {
+        window.app.stealthMode = Boolean(message.stealthMode);
+        window.app.settings = { ...window.app.settings, stealthMode: window.app.stealthMode };
+        window.app.applyStealthMode(window.app.effectiveStealth());
+        return;
+    }
+    if (message.action === 'refreshFavourites' || message.action === 'refreshFolders') {
         window.app.loadData().then(() => {
+            window.app.resolveActiveScene(false);
+            window.app.applyStealthMode(window.app.effectiveStealth());
             if (window.app.view === 'view-home') window.app.renderHome();
             else window.app.paintStars();
         });
