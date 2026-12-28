@@ -270,7 +270,7 @@ const TransitData = {
             icon: '🏢',
             title_tc: '返放工雙場景',
             title_en: 'Home & Office Pair',
-            desc_tc: '一鍵建立「返工出門」及「公司放工（自動綁定目前網絡 + 低調模式）」',
+            desc_tc: '建立「返工出門」及「公司放工」（綁定目前網絡＋扮工模式）',
             desc_en: 'Creates Morning Home & Evening Office scenes (auto-binds current network + Stealth)',
             build(isZh, network) {
                 const netSubnet = network?.ip ? `${network.ip.split('.').slice(0, 3).join('.')}.*` : '';
@@ -299,9 +299,9 @@ const TransitData = {
         {
             id: 'office_triple',
             icon: '🍱',
-            title_tc: '公司一日三變（午飯 + 放工 + OT）',
+            title_tc: '公司全日時段（午飯／放工／OT）',
             title_en: 'Office Day Triple (Lunch / Home / OT)',
-            desc_tc: '同一公司網絡下自動切換：午飯搵食、傍晚放工、深夜 23:15 後通宵 N 線',
+            desc_tc: '同一公司網絡下按時間切換：午飯外出、放工及 23:15 後通宵線',
             desc_en: 'Auto-switches on the same office network: Lunch, Evening Home, and late-night OT N-buses',
             build(isZh, network) {
                 const netSubnet = network?.ip ? `${network.ip.split('.').slice(0, 3).join('.')}.*` : '';
@@ -319,7 +319,7 @@ const TransitData = {
                         badgeMode: 'soonest'
                     },
                     {
-                        name: isZh ? 'OT 夜歸通宵線' : 'OT Late Night',
+                        name: isZh ? 'OT 通宵線' : 'OT Late Night',
                         color: '#6366F1',
                         timeslot: { days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], startTime: '23:15', endTime: '04:00' },
                         networkRules: netObj,
@@ -333,14 +333,14 @@ const TransitData = {
         {
             id: 'weather_emergency',
             icon: '🌀',
-            title_tc: '打風／紅黑雨應急場景',
+            title_tc: '打風／紅黑雨後備場景',
             title_en: 'Typhoon / Rainstorm Backup',
-            desc_tc: '天文台發出紅／黑雨或三號風球以上自動切換，適合放有蓋總站大線或港鐵',
+            desc_tc: '紅黑雨或三號風球以上自動切換，適合放有蓋總站路線或港鐵',
             desc_en: 'Auto-activates on Red/Black Rain or T3+ Signal — ideal for covered terminus & MTR',
             build(isZh) {
                 return [
                     {
-                        name: isZh ? '惡劣天氣應急' : 'Storm Backup',
+                        name: isZh ? '惡劣天氣後備' : 'Storm Backup',
                         color: '#E11D48',
                         timeslot: null,
                         weatherTrigger: 'red_black_rain_or_t3',
@@ -354,9 +354,9 @@ const TransitData = {
         {
             id: 'happy_friday',
             icon: '🍻',
-            title_tc: 'Happy Friday 約會第二程',
+            title_tc: 'Happy Friday 放工路線',
             title_en: 'Happy Friday Hangout',
-            desc_tc: '逢星期五 17:30–20:30 優先切換，放工約會路線唔會同平日返屋企撞埋',
+            desc_tc: '逢星期五 17:30–20:30 優先切換，同平日返屋企路線分開',
             desc_en: 'Friday 17:30–20:30 scene for dinner/hangout routes separate from weekday commute',
             build(isZh) {
                 return [
@@ -374,9 +374,9 @@ const TransitData = {
         {
             id: 'weekend_border_airport',
             icon: '🛂',
-            title_tc: '週末口岸／機場快線',
+            title_tc: '週末口岸／機場路線',
             title_en: 'Weekend Border & Airport',
-            desc_tc: '週末 08:00–22:00 自動切換，方便睇 B 線口岸車、機場 A 車及港鐵機場快綫',
+            desc_tc: '週末 08:00–22:00 自動切換，方便睇口岸 B 線、機場 A 線及機場快綫',
             desc_en: 'Weekend 08:00–22:00 for B-series border buses, A-series Airport buses & AEL',
             build(isZh) {
                 return [

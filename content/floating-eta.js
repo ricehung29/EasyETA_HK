@@ -410,8 +410,8 @@
             }
             if (item.walkMinutes > 0 && best && best.catchable !== false && Number.isFinite(best.leaveInMinutes)) {
                 const walkLabel = best.leaveStatus === 'leave_now'
-                    ? (isZh ? (stealth ? '出發' : '落樓!') : 'Go!')
-                    : (isZh ? `${best.leaveInMinutes}m行` : `L${best.leaveInMinutes}m`);
+                    ? (isZh ? (stealth ? '出發' : '出發!') : 'Go!')
+                    : (isZh ? `${best.leaveInMinutes}m後行` : `L${best.leaveInMinutes}m`);
                 metaHtml += `<span class="meta-tag walk">${escapeHtml(walkLabel)}</span>`;
             }
             const chips = (item.etas && item.etas.length)

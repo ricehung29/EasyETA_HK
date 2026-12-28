@@ -629,7 +629,7 @@ function renderSceneTriggerPills(folder, isLive) {
         pills.push(`<span class="trigger-pill loc">📍 ${escapeHtml(locLabel)} · ${radius}m</span>`);
     }
     if (Number(folder.defaultWalkMinutes) > 0) {
-        pills.push(`<span class="trigger-pill walk">🏃 ${Number(folder.defaultWalkMinutes)}${isZh ? '分步程' : 'm walk'}</span>`);
+        pills.push(`<span class="trigger-pill walk">🏃 ${Number(folder.defaultWalkMinutes)}${isZh ? '分步行' : 'm walk'}</span>`);
     }
     if (folder.autoStealth) {
         pills.push(`<span class="trigger-pill stealth">🕶️ ${escapeHtml(I18n.t('settings.stealth_mode'))}</span>`);

@@ -503,7 +503,7 @@ class App {
                     pills.push(`<span class="meta-pill leave-soon">${escapeHtml(I18n.t('walk.leave_in', { min: firstCatchable.leaveInMinutes }))}</span>`);
                 }
             } else if ((annotatedEtas || []).length) {
-                pills.push(`<span class="meta-pill">${escapeHtml(walk)}${isZh ? '分步程' : 'm walk'}</span>`);
+                pills.push(`<span class="meta-pill">${escapeHtml(walk)}${isZh ? '分步行' : 'm walk'}</span>`);
             }
         }
         if ((annotatedEtas || []).some(e => e.isLast)) {
@@ -554,7 +554,7 @@ class App {
         card.innerHTML = `
             <div class="race-head">
                 <span>${stealth ? '' : '🏁 '}${escapeHtml(group.name || I18n.t('race.title'))}</span>
-                <span>${escapeHtml(isZh ? '最快上車榜' : 'Next catchable')}</span>
+                <span>${escapeHtml(isZh ? '最快班次' : 'Next catchable')}</span>
             </div>
             <div class="race-strip">
                 ${entries.map((e, i) => `
