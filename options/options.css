@@ -1175,3 +1175,92 @@ body.dark-mode .trigger-pill.stealth { color: #CBD5E1; background: rgba(148, 163
   .scene-grid-2, .scene-grid-3 { grid-template-columns: 1fr; }
   .ctx-actions { margin-left: 0; }
 }
+
+/* ===== v1.4.0: MTR/LRT Chips, Templates, Race Groups, Weather ===== */
+.provider-chip.mtr { background: rgba(139, 29, 59, 0.14); color: #8B1D3B; }
+.provider-chip.lrt { background: rgba(217, 119, 6, 0.16); color: #B45309; }
+body.dark-mode .provider-chip.mtr { color: #FB7185; }
+body.dark-mode .provider-chip.lrt { color: #FCD34D; }
+
+.trigger-pill.weather {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369A1;
+}
+.trigger-pill.walk {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+body.dark-mode .trigger-pill.weather { color: #7DD3FC; }
+body.dark-mode .trigger-pill.walk { color: #6EE7B7; }
+
+.template-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.template-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--separator-color);
+  transition: border-color var(--transition-fast);
+}
+.template-card:hover {
+  border-color: var(--primary-color);
+}
+.template-icon {
+  font-size: 24px;
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: var(--surface-color);
+  border: 1px solid var(--separator-color);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.template-info { flex: 1; min-width: 0; }
+.template-title { font-weight: 700; font-size: 14px; margin-bottom: 3px; }
+.template-desc { font-size: 12.5px; color: var(--text-secondary); line-height: 1.4; }
+
+.race-group-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--separator-color);
+  margin-bottom: 8px;
+}
+.race-fav-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.race-fav-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--separator-color);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ctx-pill.weather-active {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.35);
+  color: #0369A1;
+}
+.ctx-pill.weather-severe {
+  background: rgba(225, 29, 72, 0.14);
+  border-color: rgba(225, 29, 72, 0.35);
+  color: #BE123C;
+}

@@ -276,6 +276,46 @@ const Storage = {
         return value;
     },
 
+    async getRaceGroups() {
+        return (await this.get('raceGroups')) || [];
+    },
+
+    async saveRaceGroups(groups) {
+        return await this.set('raceGroups', Array.isArray(groups) ? groups : []);
+    },
+
+    async getWeatherCache() {
+        return (await this.get('weatherCache')) || null;
+    },
+
+    async saveWeatherCache(weather) {
+        return await this.set('weatherCache', weather || null);
+    },
+
+    async getEtaDriftMap() {
+        return (await this.get('etaDriftMap')) || {};
+    },
+
+    async saveEtaDriftMap(map) {
+        return await this.set('etaDriftMap', map || {});
+    },
+
+    async getStealthMemo() {
+        return (await this.get('stealthMemo')) || '';
+    },
+
+    async saveStealthMemo(text) {
+        return await this.set('stealthMemo', String(text || '').slice(0, 2000));
+    },
+
+    async getSilentAlert() {
+        return (await this.get('silentAlert')) || null;
+    },
+
+    async saveSilentAlert(alert) {
+        return await this.set('silentAlert', alert || null);
+    },
+
     /**
      * Get settings
      * @returns {Promise<Object>} Settings object
@@ -317,6 +357,11 @@ const Storage = {
             theme: 'light',
             language: 'en',
             stealthMode: false,
+            stealthTitle: '',
+            silentAlertsInStealth: true,
+            showLeaveCountdown: true,
+            mergeJointRoutes: true,
+            weatherEnabled: true,
             toolbarBadge: true,
             floatingWidget: {
                 mode: 'off', // 'off' | 'approaching' | 'active_scene' | 'always'

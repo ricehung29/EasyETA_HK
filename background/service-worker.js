@@ -1,7 +1,7 @@
 // Background Service Worker
 // Handles alarms, notifications, and rule evaluation
 
-importScripts('../scripts/storage.js', '../scripts/api.js', '../scripts/rule-engine.js', '../scripts/scene-engine.js');
+importScripts('../scripts/storage.js', '../scripts/transit-data.js', '../scripts/weather-engine.js', '../scripts/api.js', '../scripts/rule-engine.js', '../scripts/scene-engine.js');
 
 // Initialize on installation
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -213,11 +213,37 @@ async function executeAction(action, context) {
     }
 }
 
-// Show notification
+// Show notification (suppressed to a silent badge dot when Stealth Mode + silentAlertsInStealth is active)
 async function showNotification(action = {}, context = {}) {
     // Replace template variables in title and message
     const title = replaceTemplateVars(action.title, context) || 'EasyETA_HK';
     const message = replaceTemplateVars(action.message, context) || '';
+
+    if (!context?.isManualTest) {
+        try {
+            const [settings, folders, favorites, detected, override] = await Promise.all([
+                Storage.getSettings(),
+                Storage.getFolders(),
+                Storage.getFavorites(),
+                Storage.getDetectedContext(),
+                Storage.getSceneOverride()
+            ]);
+            const resolved = SceneEngine.resolveScene(folders, favorites, detected, override, { requireFavorites: true });
+            const effectiveStealth = Boolean(settings.stealthMode || resolved.scene?.autoStealth);
+            if (effectiveStealth && settings.silentAlertsInStealth !== false) {
+                await Storage.saveSilentAlert({
+                    at: Date.now(),
+                    title,
+                    message,
+                    route: context?.route || ''
+                });
+                await syncSceneAndBadge();
+                return `silent-${Date.now()}`;
+            }
+        } catch (_) {
+            // Fall through to standard notification if context lookup fails
+        }
+    }
     
     // Determine notification type based on available data
     let notificationType = 'basic';
@@ -437,6 +463,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             });
             return true;
 
+        case 'refreshWeather':
+            refreshWeatherContextIfNeeded(true).then(weather => {
+                sendResponse({ success: true, weather });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
+        case 'clearSilentAlert':
+            Storage.saveSilentAlert(null).then(() => syncSceneAndBadge()).then(() => {
+                sendResponse({ success: true });
+            }).catch(() => sendResponse({ success: false }));
+            return true;
+
         case 'openPopupOrTab':
             openExtensionUi();
             sendResponse({ success: true });
@@ -469,19 +509,44 @@ async function refreshNetworkContextIfNeeded(force = false) {
     }
 }
 
+// Refresh HKO weather warnings & rainfall (5 min cache TTL)
+async function refreshWeatherContextIfNeeded(force = false) {
+    const [settings, cached] = await Promise.all([Storage.getSettings(), Storage.getWeatherCache()]);
+    if (!force && settings.weatherEnabled === false) {
+        return null;
+    }
+    if (!force && cached?.updatedAt && (Date.now() - cached.updatedAt < WeatherEngine.CACHE_TTL_MS)) {
+        return cached;
+    }
+    try {
+        const weather = await WeatherEngine.fetchWeather();
+        await Storage.saveWeatherCache(weather);
+        return weather;
+    } catch (error) {
+        console.warn('HKO weather detection failed:', error.message || error);
+        return cached || null;
+    }
+}
+
 // Resolve active Smart Scene, refresh top route ETAs, update toolbar badge/tooltip, and save snapshot
 async function syncSceneAndBadge(options = {}) {
-    const [folders, favorites, settings, sceneOverride] = await Promise.all([
+    const [folders, favorites, settings, sceneOverride, raceGroups, driftMap, silentAlert] = await Promise.all([
         Storage.getFolders(),
         Storage.getFavorites(),
         Storage.getSettings(),
-        Storage.getSceneOverride()
+        Storage.getSceneOverride(),
+        Storage.getRaceGroups(),
+        Storage.getEtaDriftMap(),
+        Storage.getSilentAlert()
     ]);
 
     if (options.forceNetwork || folders.some(f => f?.networkRules?.enabled)) {
         await refreshNetworkContextIfNeeded(Boolean(options.forceNetwork));
     }
-    const detectedContext = await Storage.getDetectedContext();
+    const weather = (settings.weatherEnabled !== false || folders.some(f => f?.weatherTrigger && f.weatherTrigger !== 'none'))
+        ? await refreshWeatherContextIfNeeded(Boolean(options.forceWeather))
+        : null;
+    const detectedContext = { ...(await Storage.getDetectedContext()), weather };
 
     const resolved = SceneEngine.resolveScene(folders, favorites, detectedContext, sceneOverride, {
         requireFavorites: true
@@ -491,9 +556,12 @@ async function syncSceneAndBadge(options = {}) {
     const targetFavs = (resolved.scene
         ? favorites.filter(f => f.folder === resolved.scene.id)
         : favorites
-    ).slice(0, 5);
+    ).slice(0, 6);
 
+    const nowTs = Date.now();
+    const nextDriftMap = { ...(driftMap || {}) };
     const itemsWithEtas = await Promise.all(targetFavs.map(async (fav) => {
+        const walkMinutes = SceneEngine.getWalkMinutes(fav, resolved.scene);
         try {
             const variant = {
                 _provider: fav.provider,
@@ -504,14 +572,33 @@ async function syncSceneAndBadge(options = {}) {
                 route_id: fav.route_id,
                 region: fav.region
             };
-            const etas = await API.getStopRouteEtas(fav.stopId, variant, fav.stopSeq ?? null, {
-                forceRefresh: Boolean(options.forceRefresh)
+            const rawEtas = await API.getStopRouteEtas(fav.stopId, variant, fav.stopSeq ?? null, {
+                forceRefresh: Boolean(options.forceRefresh),
+                mergeJoint: settings.mergeJointRoutes !== false
             });
-            return { fav, etas };
+            const annotated = SceneEngine.annotateWalkStatus(API.annotateLastBus(rawEtas), walkMinutes);
+            const driftInfo = API.computeEtaDrift(driftMap?.[fav.id], annotated, nowTs);
+            if (annotated[0] && Number.isFinite(annotated[0].ts)) {
+                nextDriftMap[fav.id] = { ts: annotated[0].ts, capturedAt: nowTs };
+            }
+            return { fav, etas: annotated, walkMinutes, driftMinutes: driftInfo.driftMinutes };
         } catch (_) {
-            return { fav, etas: [] };
+            return { fav, etas: [], walkMinutes, driftMinutes: 0 };
         }
     }));
+
+    // Keep drift map tidy (only known favorites)
+    const favIdSet = new Set(favorites.map(f => f.id));
+    Object.keys(nextDriftMap).forEach(k => { if (!favIdSet.has(k)) delete nextDriftMap[k]; });
+    await Storage.saveEtaDriftMap(nextDriftMap);
+
+    // Find Race Group for active scene (or global)
+    const activeRaceGroup = (raceGroups || []).find(g => g.folderId === resolved.folderId)
+        || (resolved.folderId === 'all' ? (raceGroups || []).find(g => !g.folderId || g.folderId === 'all') : null);
+    const raceItems = activeRaceGroup?.favIds?.length
+        ? itemsWithEtas.filter(x => activeRaceGroup.favIds.includes(x.fav.id))
+        : (resolved.scene?.badgeMode === 'race' ? itemsWithEtas : []);
+    const raceEntries = raceItems.length >= 2 ? SceneEngine.buildRaceEntries(raceItems, resolved.scene, 4) : [];
 
     const updatedTimeStr = new Date().toLocaleTimeString('en-GB', {
         hour: '2-digit',
@@ -519,8 +606,10 @@ async function syncSceneAndBadge(options = {}) {
         timeZone: 'Asia/Hong_Kong'
     });
 
+    const hasRecentSilentAlert = Boolean(silentAlert?.at && (Date.now() - silentAlert.at < 10 * 60 * 1000));
+
     const snapshot = {
-        updatedAt: Date.now(),
+        updatedAt: nowTs,
         updatedTimeStr,
         sceneId: resolved.folderId,
         sceneName: resolved.scene?.name || null,
@@ -528,7 +617,21 @@ async function syncSceneAndBadge(options = {}) {
         isManual: resolved.isManual,
         matchedTriggers: resolved.matchedTriggers,
         stealthMode: effectiveStealth,
-        items: itemsWithEtas.map(({ fav, etas }) => ({
+        weather,
+        silentAlert: hasRecentSilentAlert ? silentAlert : null,
+        raceGroupName: activeRaceGroup?.name || null,
+        raceEntries: raceEntries.map(r => ({
+            favId: r.fav.id,
+            route: r.route,
+            provider: r.provider,
+            minutes: r.minutes,
+            time: r.time,
+            walkMinutes: r.walkMinutes,
+            leaveInMinutes: r.leaveInMinutes,
+            leaveStatus: r.leaveStatus,
+            isLast: r.isLast
+        })),
+        items: itemsWithEtas.map(({ fav, etas, walkMinutes, driftMinutes }) => ({
             id: fav.id,
             route: fav.route,
             provider: fav.provider,
@@ -537,7 +640,18 @@ async function syncSceneAndBadge(options = {}) {
             dest_en: fav.dest_en || '',
             stopNameTc: fav.stopNameTc || fav.stopName || '',
             stopName: fav.stopName || '',
-            etas: (etas || []).slice(0, 3).map(e => ({ minutes: e.minutes, time: e.time }))
+            walkMinutes,
+            driftMinutes,
+            etas: (etas || []).slice(0, 3).map(e => ({
+                minutes: e.minutes,
+                time: e.time,
+                catchable: e.catchable !== false,
+                leaveInMinutes: e.leaveInMinutes,
+                leaveStatus: e.leaveStatus,
+                isLast: Boolean(e.isLast),
+                ...(e._op ? { _op: e._op } : {}),
+                ...(e.plat ? { plat: e.plat } : {})
+            }))
         }))
     };
 
@@ -545,7 +659,11 @@ async function syncSceneAndBadge(options = {}) {
 
     if (chrome.action) {
         if (settings.toolbarBadge !== false && itemsWithEtas.length > 0) {
-            const badge = SceneEngine.pickBadgeEta(resolved.scene, itemsWithEtas, effectiveStealth);
+            const badge = SceneEngine.pickBadgeEta(resolved.scene, itemsWithEtas, effectiveStealth, {
+                raceFavIds: activeRaceGroup?.favIds || [],
+                showLeaveCountdown: settings.showLeaveCountdown !== false,
+                silentAlertDot: hasRecentSilentAlert && effectiveStealth
+            });
             await chrome.action.setBadgeText({ text: badge.text });
             if (badge.text) {
                 await chrome.action.setBadgeBackgroundColor({ color: badge.color });
@@ -560,14 +678,16 @@ async function syncSceneAndBadge(options = {}) {
                     items: itemsWithEtas,
                     stealthMode: effectiveStealth,
                     lang: settings.language || 'zh-HK',
-                    updatedTimeStr
+                    updatedTimeStr,
+                    weather,
+                    stealthTitle: settings.stealthTitle || ''
                 });
                 await chrome.action.setTitle({ title });
             }
         } else {
             await chrome.action.setBadgeText({ text: '' });
             if (chrome.action.setTitle) {
-                await chrome.action.setTitle({ title: effectiveStealth ? 'ETA' : 'EasyETA_HK' });
+                await chrome.action.setTitle({ title: effectiveStealth ? (settings.stealthTitle || 'ETA') : 'EasyETA_HK' });
             }
         }
     }
@@ -591,6 +711,81 @@ if (chrome.commands?.onCommand) {
     });
 }
 
+// Chrome Omnibox keyword `eta` for instant address-bar blind peeking
+function escapeXml(str) {
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
+if (chrome.omnibox) {
+    chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
+        try {
+            const q = String(text || '').trim().toLowerCase();
+            const [snapshot, settings] = await Promise.all([
+                Storage.get('sceneSnapshot'),
+                Storage.getSettings()
+            ]);
+            const isZh = (settings.language || 'zh-HK') === 'zh-HK';
+            const stealth = Boolean(settings.stealthMode || snapshot?.stealthMode);
+            const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
+            const filtered = q
+                ? items.filter(it =>
+                    String(it.route || '').toLowerCase().includes(q) ||
+                    String(it.nickname || '').toLowerCase().includes(q) ||
+                    String(it.stopNameTc || '').toLowerCase().includes(q) ||
+                    String(it.stopName || '').toLowerCase().includes(q)
+                )
+                : items;
+
+            const suggestions = filtered.slice(0, 6).map(it => {
+                const label = it.nickname || (isZh ? (it.stopNameTc || it.stopName) : (it.stopName || it.stopNameTc));
+                const etaStr = (it.etas && it.etas.length)
+                    ? it.etas.slice(0, 3).map(e => {
+                        let s = e.minutes <= 0 ? (isZh ? '到站' : 'Now') : `${e.minutes}${isZh ? '分' : 'm'}`;
+                        if (e.catchable === false) s = `${s}(趕唔切)`;
+                        else if (it.walkMinutes > 0 && e.leaveStatus === 'leave_now') s = isZh ? `${s}[出發]` : `${s}[GO]`;
+                        if (e.isLast) s += isZh ? '[尾]' : '[L]';
+                        return s;
+                    }).join(' / ')
+                    : (isZh ? '暫無班次' : 'No ETA');
+                const head = stealth ? `${it.route} · ${label}` : `${it.route} → ${label}`;
+                return {
+                    content: `route:${it.route}`,
+                    description: `${escapeXml(head)}  <dim>— ${escapeXml(etaStr)}</dim>`
+                };
+            });
+
+            if (q && suggestions.length === 0) {
+                suggestions.push({
+                    content: `search:${text.trim()}`,
+                    description: escapeXml(isZh ? `在 EasyETA 搜尋路線「${text.trim()}」` : `Search route "${text.trim()}" in EasyETA`)
+                });
+            }
+            if (chrome.omnibox.setDefaultSuggestion) {
+                const sceneTitle = snapshot?.sceneName || (isZh ? '全部最愛' : 'All Favorites');
+                const wTxt = snapshot?.weather ? (isZh ? snapshot.weather.badgeTextTc : snapshot.weather.badgeTextEn) : '';
+                chrome.omnibox.setDefaultSuggestion({
+                    description: escapeXml(`${stealth ? (settings.stealthTitle || 'ETA') : 'EasyETA'} · ${sceneTitle}${wTxt ? ` ${wTxt}` : ''}`)
+                });
+            }
+            suggest(suggestions);
+        } catch (_) {
+            suggest([]);
+        }
+    });
+
+    chrome.omnibox.onInputEntered.addListener(async (text) => {
+        const raw = String(text || '').trim();
+        if (raw.startsWith('search:') || (!raw.startsWith('route:') && raw)) {
+            const url = chrome.runtime.getURL('popup/popup.html#search');
+            try { await chrome.tabs.create({ url }); } catch (_) {}
+            return;
+        }
+        await openExtensionUi();
+    });
+}
+
 // Test a rule without saving it
 async function testRule(rule, sendPreviewNotification = false) {
     try {
@@ -607,7 +802,7 @@ async function testRule(rule, sendPreviewNotification = false) {
                 message: rule.message || `{{eta.next}} min at {{stopName}}`,
                 priority: 'normal'
             };
-            await showNotification(action, context);
+            await showNotification(action, { ...context, isManualTest: true });
         }
         
         return {

@@ -1,18 +1,21 @@
 # EasyETA_HK Development Status
 
-## Current Version: v1.3.0
+## Current Version: v1.4.0
 
 ## What's Working
 
 ### Core Features
-- **Route Search & Display**: Search KMB, CTB (v2), GMB, and NLB routes with prefix-first ranking, 15-per-page pagination, and sub-16ms warm instant search
+- **Route Search & Display**: Search KMB, CTB (v2), GMB, NLB, **MTR Next Train (10 lines)**, and **Light Rail** with prefix-first ranking, 15-per-page pagination, and sub-16ms warm instant search
 - **Stop Search**: Search by bus stop name (KMB stops, ~6,700 stops)
-- **ETA Display**: Real-time ETA data formatted in `Asia/Hong_Kong` timezone with SWR Home cache, auto-refresh (30s), manual force-refresh, and prioritySeq batching
-- **Smart Context Scenes (`scripts/scene-engine.js`)**: Upgrades folders into auto-switching scenes triggered by HKT schedules (incl. overnight), public network fingerprints (exact IP / wildcard subnet / CIDR / ISP keyword), and geolocation geofences (GPS + 18 HK district presets), with temporary 2h manual overrides and `"恢復自動"`
-- **Stealth Work Mode (`低調返工模式`)**: Monochrome notes-style layout (`Alt+S` in popup / `Alt+Shift+S` global command), per-scene auto-stealth, and muted slate (`#475569`) toolbar badge
-- **Toolbar Icon Live Badge & Tooltip**: Live countdown minutes (e.g. `4m`) directly on the extension icon plus multi-line hover tooltip of the active scene
-- **Webpage Corner Micro ETA Bar (`content/floating-eta.js`)**: Shadow DOM frosted floating pill on webpages (`off` / `approaching` / `active_scene` / `always`) with hover drawer and Stealth monochrome support
-- **Favorites System**: Add/remove favorites with optimistic 0ms star toggle, custom nicknames, and scene organization
+- **ETA Display**: Real-time ETA data formatted in `Asia/Hong_Kong` timezone with SWR Home cache, auto-refresh (30s), manual force-refresh, prioritySeq batching, **last-bus detection (`尾班`)**, and **traffic-delay ETA drift detection (`延誤 +Xm`)**
+- **Joint KMB+CTB Merger & Route Race Groups (`同路鬥快榜`)**: Automatically merges alternating cross-harbour KMB+CTB departures (`6城 · 12城 · 16九`) and supports custom multi-route race ranking cards
+- **Leave-Now Walk-Time Engine**: Per-stop or per-scene `walkMinutes` dims uncatchable departures, filters toolbar badge & floating pill, and displays `而家落樓` / `Xm後出發` countdowns
+- **Smart Context Scenes (`scripts/scene-engine.js`)**: Upgrades folders into auto-switching scenes triggered by **4 dimensions** — HKT schedules (incl. overnight), public network fingerprints (IP / wildcard subnet / CIDR / ISP keyword), geolocation geofences (GPS + 18 HK presets), and **HKO Weather warnings (`scripts/weather-engine.js`)** — plus 5 **1-click HK Scene Templates (`scripts/transit-data.js`)**
+- **Stealth Work Mode Pro (`低調返工模式`)**: Monochrome layout (`Alt+S` / `Alt+Shift+S`), custom disguise header title, real editable scratchpad memo pad, **Share Screen silent alerts** (suppresses desktop popups and shows badge dot `·`), and Chrome **Omnibox `eta` keyword** blind peeking
+- **Toolbar Icon Live Badge & Tooltip**: Live countdown minutes / `GO` directly on the extension icon plus multi-line hover tooltip with weather, walk-time, last-bus & drift indicators
+- **Webpage Corner Micro ETA Bar (`content/floating-eta.js`)**: Shadow DOM frosted floating pill on webpages (`off` / `approaching` / `active_scene` / `always`) with weather pill, Leave-Now cues, MTR/LRT badges, and **`Esc` / double-`Esc` boss-key hide**
+- **Transfer Chain (`轉乘接駁預算`)**: Links leg-1 favorites to leg-2 favorites with ride time to estimate arrival and transfer wait time
+- **Favorites System**: Add/remove favorites with optimistic 0ms star toggle, custom nicknames, walk time, transfer link, and scene organization
 - **Side Panel Support**: Responsive modern rounded layout supporting both toolbar popup (`380×600px`) and Chrome Side Panel (`320px+`)
 - **Dark Mode**: Full neutral carbon-slate dark theme across all pages
 - **Internationalization**: English and Traditional Chinese (zh-HK) support

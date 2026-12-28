@@ -7,7 +7,7 @@ const swPath = require.resolve('../background/service-worker.js');
 const swCode = fs.readFileSync(swPath, 'utf8');
 
 // Static sanity checks
-assert.match(swCode, /importScripts\('\.\.\/scripts\/storage\.js', '\.\.\/scripts\/api\.js', '\.\.\/scripts\/rule-engine\.js', '\.\.\/scripts\/scene-engine\.js'\)/);
+assert.match(swCode, /importScripts\('\.\.\/scripts\/storage\.js', '\.\.\/scripts\/transit-data\.js', '\.\.\/scripts\/weather-engine\.js', '\.\.\/scripts\/api\.js', '\.\.\/scripts\/rule-engine\.js', '\.\.\/scripts\/scene-engine\.js'\)/);
 assert.match(swCode, /API\.getStopRouteEtas\(rule\.stopId, variant, rule\.stopSeq \?\? null\)/);
 assert.match(swCode, /RuleEngine\.isWithinSchedule\(rule, context\.currentTime\)/);
 assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
@@ -169,6 +169,13 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
     await ctx.syncSceneAndBadge();
     assert.strictEqual(badgeState.color, '#475569');
     assert.ok(badgeState.title.startsWith('ETA · 公司放工'));
+
+    // Non-manual notification during Stealth Mode is suppressed (silent dot on badge!)
+    const prevNotifCount = notifications.length;
+    const silentId = await ctx.showNotification({ title: '968 Soon', message: '3m' }, { route: '968' });
+    assert.ok(silentId.startsWith('silent-'));
+    assert.strictEqual(notifications.length, prevNotifCount, 'toast must not pop up in Stealth Mode');
+    assert.strictEqual(badgeState.text, '3m·');
 
     console.log('service-worker.selftest: all checks passed');
 })().catch(err => { console.error(err); process.exit(1); });

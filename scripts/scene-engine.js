@@ -185,6 +185,29 @@ const SceneEngine = {
         return { matched: distance <= radius, distance };
     },
 
+    matchesWeatherTrigger(trigger, weatherCtx) {
+        if (!trigger || trigger === 'none' || !weatherCtx) return false;
+        const w = typeof WeatherEngine !== 'undefined' ? WeatherEngine : (typeof globalThis !== 'undefined' ? globalThis.WeatherEngine : null);
+        if (w && typeof w.matchesWeatherTrigger === 'function') {
+            return w.matchesWeatherTrigger(trigger, weatherCtx);
+        }
+        const rainLevel = Number(weatherCtx.rainLevel) || 0;
+        const typhoonLevel = Number(weatherCtx.typhoonLevel) || 0;
+        const isRaining = Boolean(weatherCtx.isRaining || rainLevel > 0 || (Number(weatherCtx.maxRainfallMm) || 0) >= 1);
+        const hasThunderstorm = Boolean(weatherCtx.hasThunderstorm);
+        switch (trigger) {
+            case 'any_rain': return isRaining;
+            case 'amber_rain': return rainLevel >= 1;
+            case 'red_black_rain': return rainLevel >= 2;
+            case 't1_plus': return typhoonLevel >= 1;
+            case 't3_plus': return typhoonLevel >= 3;
+            case 't8_plus': return typhoonLevel >= 8;
+            case 'thunderstorm': return hasThunderstorm;
+            case 'red_black_rain_or_t3': return rainLevel >= 2 || typhoonLevel >= 3;
+            default: return false;
+        }
+    },
+
     evaluateFolder(folder, context = {}, now = new Date()) {
         const nowTs = now instanceof Date ? now.getTime() : Date.now();
         const timeParts = context.timeParts || this.getHkTimeParts(now instanceof Date ? now : new Date(now));
@@ -201,31 +224,120 @@ const SceneEngine = {
             ((Array.isArray(folder.timeslot.days) && folder.timeslot.days.length > 0) ||
                 (folder.timeslot.perday && Object.keys(folder.timeslot.perday).length > 0))
         );
+        const weatherTrigger = folder?.weatherTrigger && folder.weatherTrigger !== 'none' ? folder.weatherTrigger : null;
+        const hasWeather = Boolean(weatherTrigger);
 
-        if (!hasNet && !hasLoc && !hasTime) {
-            return { folder, active: false, score: 0, matchedTriggers: [], distance: null, hasNet, hasLoc, hasTime };
+        if (!hasNet && !hasLoc && !hasTime && !hasWeather) {
+            return { folder, active: false, score: 0, matchedTriggers: [], distance: null, hasNet, hasLoc, hasTime, hasWeather };
         }
 
         const netOk = hasNet && this.matchesNetwork(folder.networkRules, context.network);
         const locRes = hasLoc ? this.matchesLocation(folder.locationRule, context.location, nowTs) : { matched: false, distance: null };
         const locOk = locRes.matched;
         const timeOk = hasTime && this.matchesTimeslot(folder.timeslot, timeParts);
+        const weatherOk = hasWeather && this.matchesWeatherTrigger(weatherTrigger, context.weather);
 
         let active = false;
-        if (hasNet || hasLoc) {
+        const isSevereWeather = hasWeather && ['red_black_rain', 't3_plus', 't8_plus', 'red_black_rain_or_t3'].includes(weatherTrigger);
+        if (weatherOk && isSevereWeather) {
+            // Emergency weather scenes automatically override normal commute rules
+            active = true;
+        } else if (hasNet || hasLoc) {
             const contextOk = netOk || locOk;
             active = hasTime ? (contextOk && timeOk) : contextOk;
+            if (hasWeather) active = active && weatherOk;
+        } else if (hasWeather) {
+            active = hasTime ? (weatherOk && timeOk) : weatherOk;
         } else {
             active = timeOk;
         }
 
         const matchedTriggers = [];
+        if (weatherOk) matchedTriggers.push('weather');
         if (locOk) matchedTriggers.push('location');
         if (netOk) matchedTriggers.push('network');
         if (timeOk) matchedTriggers.push('time');
 
-        const score = active ? ((locOk ? 100 : 0) + (netOk ? 80 : 0) + (timeOk ? 40 : 0)) : 0;
-        return { folder, active, score, matchedTriggers, distance: locRes.distance, hasNet, hasLoc, hasTime };
+        const weatherScore = weatherOk ? (isSevereWeather ? 160 : 120) : 0;
+        const score = active ? (weatherScore + (locOk ? 100 : 0) + (netOk ? 80 : 0) + (timeOk ? 40 : 0)) : 0;
+        return { folder, active, score, matchedTriggers, distance: locRes.distance, hasNet, hasLoc, hasTime, hasWeather };
+    },
+
+    getWalkMinutes(fav, scene = null) {
+        if (fav && fav.walkMinutes != null && fav.walkMinutes !== '' && Number.isFinite(Number(fav.walkMinutes))) {
+            return Math.max(0, Math.min(60, Math.round(Number(fav.walkMinutes))));
+        }
+        if (scene && scene.defaultWalkMinutes != null && scene.defaultWalkMinutes !== '' && Number.isFinite(Number(scene.defaultWalkMinutes))) {
+            return Math.max(0, Math.min(60, Math.round(Number(scene.defaultWalkMinutes))));
+        }
+        return 0;
+    },
+
+    annotateWalkStatus(etas = [], walkMinutes = 0) {
+        const walk = Math.max(0, Number(walkMinutes) || 0);
+        return (Array.isArray(etas) ? etas : []).map(eta => {
+            const mins = Number(eta?.minutes);
+            if (!Number.isFinite(mins)) {
+                return { ...eta, catchable: true, leaveInMinutes: null, leaveStatus: 'wait' };
+            }
+            if (walk <= 0) {
+                return { ...eta, catchable: true, leaveInMinutes: null, leaveStatus: mins <= 2 ? 'leave_now' : mins <= 5 ? 'soon' : 'wait' };
+            }
+            const leaveIn = mins - walk;
+            let leaveStatus = 'wait';
+            if (leaveIn < 0) leaveStatus = 'uncatchable';
+            else if (leaveIn <= 2) leaveStatus = 'leave_now';
+            else if (leaveIn <= 5) leaveStatus = 'soon';
+            return {
+                ...eta,
+                catchable: leaveIn >= 0,
+                leaveInMinutes: leaveIn,
+                leaveStatus
+            };
+        });
+    },
+
+    buildRaceEntries(itemsWithEtas = [], scene = null, maxEntries = 5) {
+        const entries = [];
+        for (const item of itemsWithEtas || []) {
+            if (!item?.fav) continue;
+            const walk = item.walkMinutes != null ? Number(item.walkMinutes) : this.getWalkMinutes(item.fav, scene);
+            const annotated = this.annotateWalkStatus(item.etas || [], walk);
+            for (const eta of annotated) {
+                if (!Number.isFinite(eta.minutes) || !eta.catchable) continue;
+                entries.push({
+                    fav: item.fav,
+                    route: item.fav.route,
+                    provider: eta._op || item.fav.provider || 'kmb',
+                    minutes: eta.minutes,
+                    time: eta.time,
+                    ts: eta.ts,
+                    walkMinutes: walk,
+                    leaveInMinutes: eta.leaveInMinutes,
+                    leaveStatus: eta.leaveStatus,
+                    isLast: Boolean(eta.isLast),
+                    plat: eta.plat || ''
+                });
+            }
+        }
+        entries.sort((a, b) => (a.minutes - b.minutes) || ((a.ts || Infinity) - (b.ts || Infinity)));
+        return entries.slice(0, maxEntries);
+    },
+
+    computeTransferChain(leg1Eta, rideMinutes, leg2Etas = [], bufferMinutes = 1) {
+        if (!leg1Eta || !Number.isFinite(leg1Eta.ts) || !Number.isFinite(Number(rideMinutes)) || Number(rideMinutes) <= 0) {
+            return null;
+        }
+        const arriveTs = leg1Eta.ts + Number(rideMinutes) * 60000;
+        const minBoardTs = arriveTs + Math.max(0, Number(bufferMinutes) || 0) * 60000;
+        const leg2 = (leg2Etas || []).find(e => Number.isFinite(e?.ts) && e.ts >= minBoardTs) || null;
+        const arriveTimeStr = new Date(arriveTs).toLocaleTimeString('en-GB', {
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: 'Asia/Hong_Kong'
+        });
+        const waitMinutes = leg2 ? Math.max(0, Math.round((leg2.ts - arriveTs) / 60000)) : null;
+        return { arriveTs, arriveTimeStr, leg2Eta: leg2, waitMinutes };
     },
 
     resolveScene(folders = [], favorites = [], context = {}, override = null, options = {}) {
@@ -249,7 +361,7 @@ const SceneEngine = {
 
         const activeMatches = evaluations
             .filter(e => e.active)
-            .filter(e => !requireFavorites || favList.some(fav => fav.folder === e.folder.id))
+            .filter(e => !requireFavorites || favList.some(fav => fav.folder === e.folder.id) || (e.folder.weatherTrigger && e.folder.weatherTrigger !== 'none'))
             .sort((a, b) => (b.score - a.score) || ((a.folder.priority || 999) - (b.folder.priority || 999)));
 
         const best = activeMatches[0] || null;
@@ -303,71 +415,110 @@ const SceneEngine = {
         throw new Error('Could not detect public network IP');
     },
 
-    pickBadgeEta(scene, itemsWithEtas = [], stealthMode = false) {
-        let chosen = null;
+    pickBadgeEta(scene, itemsWithEtas = [], stealthMode = false, options = {}) {
+        const annotatedItems = itemsWithEtas.map(item => {
+            const walk = item.walkMinutes != null ? Number(item.walkMinutes) : this.getWalkMinutes(item.fav, scene);
+            const catchable = this.annotateWalkStatus(item.etas || [], walk).filter(e => e.catchable);
+            return { ...item, walkMinutes: walk, catchableEtas: catchable };
+        });
 
-        if (scene?.badgeFavId) {
-            const specific = itemsWithEtas.find(x => x.fav?.id === scene.badgeFavId && x.etas?.length);
-            if (specific) chosen = specific;
+        let chosen = null;
+        let chosenEta = null;
+
+        if (scene?.badgeFavId && (!scene.badgeMode || scene.badgeMode === 'specific')) {
+            const specific = annotatedItems.find(x => x.fav?.id === scene.badgeFavId && x.catchableEtas.length);
+            if (specific) {
+                chosen = specific;
+                chosenEta = specific.catchableEtas[0];
+            }
         } else if (scene?.badgeMode === 'first') {
-            const first = itemsWithEtas.find(x => x.etas?.length);
-            if (first) chosen = first;
+            const first = annotatedItems.find(x => x.catchableEtas.length);
+            if (first) {
+                chosen = first;
+                chosenEta = first.catchableEtas[0];
+            }
         }
 
-        if (!chosen) {
+        if (!chosenEta) {
+            let pool = annotatedItems;
+            if (scene?.badgeMode === 'race' && Array.isArray(options.raceFavIds) && options.raceFavIds.length) {
+                const idSet = new Set(options.raceFavIds);
+                const racePool = annotatedItems.filter(x => idSet.has(x.fav?.id));
+                if (racePool.length) pool = racePool;
+            }
             let bestMins = Infinity;
-            for (const item of itemsWithEtas) {
-                const mins = item?.etas?.[0]?.minutes;
-                if (Number.isFinite(mins) && mins < bestMins) {
-                    bestMins = mins;
+            for (const item of pool) {
+                const eta = item.catchableEtas[0];
+                if (eta && Number.isFinite(eta.minutes) && eta.minutes < bestMins) {
+                    bestMins = eta.minutes;
                     chosen = item;
+                    chosenEta = eta;
                 }
             }
         }
 
-        const eta = chosen?.etas?.[0];
-        if (!eta || !Number.isFinite(eta.minutes)) {
-            return { text: '', color: '#475569', item: null, minutes: null };
+        if (!chosenEta || !Number.isFinite(chosenEta.minutes)) {
+            return { text: '', color: '#475569', item: null, minutes: null, leaveInMinutes: null };
         }
 
-        const minutes = eta.minutes;
-        const text = minutes <= 0 ? '0m' : minutes <= 99 ? `${minutes}m` : '99+';
+        const minutes = chosenEta.minutes;
+        const leaveIn = chosenEta.leaveInMinutes;
+        const hasSilentDot = Boolean(options.silentAlertDot);
+        let baseText = '';
+        if (options.showLeaveCountdown && Number.isFinite(leaveIn) && leaveIn >= 0 && leaveIn <= 1 && !stealthMode) {
+            baseText = 'GO';
+        } else {
+            baseText = minutes <= 0 ? '0m' : minutes <= 99 ? `${minutes}m` : '99+';
+        }
+        const text = hasSilentDot && baseText.length < 4 ? `${baseText}·` : baseText;
         const color = stealthMode
             ? '#475569'
-            : (minutes <= 2 ? '#E11D48' : minutes <= 5 ? '#D97706' : '#0A66FF');
-        return { text, color, item: chosen, minutes };
+            : (chosenEta.leaveStatus === 'leave_now' ? '#E11D48' : minutes <= 5 ? '#D97706' : '#0A66FF');
+        return { text, color, item: chosen, minutes, leaveInMinutes: leaveIn, leaveStatus: chosenEta.leaveStatus };
     },
 
-    formatHoverTooltip({ scene, matchedTriggers = [], items = [], stealthMode = false, lang = 'zh-HK', updatedTimeStr = '' }) {
+    formatHoverTooltip({ scene, matchedTriggers = [], items = [], stealthMode = false, lang = 'zh-HK', updatedTimeStr = '', weather = null, stealthTitle = '' }) {
         const isZh = lang === 'zh-HK';
         const sceneName = scene?.name || (isZh ? '全部最愛' : 'All Favorites');
         const reasonLabels = {
+            weather: isZh ? '天氣' : 'Weather',
             network: isZh ? '網絡' : 'Network',
             location: isZh ? '位置' : 'Location',
             time: isZh ? '時段' : 'Schedule',
             manual: isZh ? '手動' : 'Manual'
         };
         const reasonStr = matchedTriggers.map(t => reasonLabels[t]).filter(Boolean).join(' · ');
+        const weatherStr = weather
+            ? (stealthMode ? (isZh ? weather.stealthTextTc : weather.stealthTextEn) : (isZh ? weather.badgeTextTc : weather.badgeTextEn))
+            : '';
 
         const lines = [];
         if (stealthMode) {
-            lines.push(`ETA · ${sceneName}${updatedTimeStr ? ` (${updatedTimeStr})` : ''}`);
+            const head = stealthTitle || 'ETA';
+            lines.push(`${head} · ${sceneName}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` (${updatedTimeStr})` : ''}`);
         } else {
-            lines.push(`EasyETA · ${sceneName}${reasonStr ? ` (${reasonStr})` : ''}${updatedTimeStr ? ` · ${updatedTimeStr}` : ''}`);
+            lines.push(`EasyETA · ${sceneName}${reasonStr ? ` (${reasonStr})` : ''}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` · ${updatedTimeStr}` : ''}`);
         }
 
         const maxRows = 5;
-        items.slice(0, maxRows).forEach(({ fav, etas }) => {
+        items.slice(0, maxRows).forEach((entry) => {
+            const { fav, etas } = entry;
+            const walk = entry.walkMinutes != null ? Number(entry.walkMinutes) : this.getWalkMinutes(fav, scene);
+            const annotated = this.annotateWalkStatus(etas || [], walk);
             const label = fav.nickname || (isZh ? (fav.stopNameTc || fav.stopName || '') : (fav.stopName || fav.stopNameTc || ''));
-            if (!etas || !etas.length) {
+            if (!annotated.length) {
                 lines.push(`${fav.route} ${label}: ${isZh ? '暫無班次' : 'No data'}`);
                 return;
             }
-            const minsText = etas.slice(0, 3).map(e => {
-                if (e.minutes <= 0) return isZh ? '即將到站' : 'Now';
-                return `${e.minutes}${isZh ? '分' : 'm'}`;
+            const minsText = annotated.slice(0, 3).map(e => {
+                let s = e.minutes <= 0 ? (isZh ? '即將到站' : 'Now') : `${e.minutes}${isZh ? '分' : 'm'}`;
+                if (!e.catchable) s = isZh ? `${s}(趕唔切)` : `${s}(miss)`;
+                else if (walk > 0 && e.leaveStatus === 'leave_now') s = isZh ? `${s}(出發)` : `${s}(go)`;
+                if (e.isLast) s += isZh ? '[尾]' : '[L]';
+                return s;
             }).join(', ');
-            lines.push(`${fav.route} ${label}: ${minsText}`);
+            const driftTxt = entry.driftMinutes >= 3 ? (isZh ? ` [延誤+${entry.driftMinutes}m]` : ` [+${entry.driftMinutes}m]`) : '';
+            lines.push(`${fav.route} ${label}: ${minsText}${driftTxt}`);
         });
 
         if (!items.length) {

@@ -1,6 +1,6 @@
 // EasyETA popup — home / search / route details / settings.
 
-const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB', nlb: 'NLB' };
+const PROVIDERS = { kmb: 'KMB', ctb: 'CTB', gmb: 'GMB', nlb: 'NLB', mtr: 'MTR', lrt: 'LRT' };
 const GMB_REGIONS = {
     en: { HKI: 'HKI', KLN: 'KLN', NT: 'NT' },
     'zh-HK': { HKI: '港島', KLN: '九龍', NT: '新界' }
@@ -14,6 +14,11 @@ class App {
     constructor() {
         this.favorites = [];
         this.folders = [];
+        this.raceGroups = [];
+        this.weatherCache = null;
+        this.etaDriftMap = {};
+        this.stealthMemo = '';
+        this.silentAlert = null;
         this.settings = {};
         this.detectedContext = {};
         this.sceneOverride = { mode: 'auto' };
@@ -23,6 +28,7 @@ class App {
         this.searchMode = 'route';
         this.searchTimer = null;
         this.searchRaf = null;
+        this.memoSaveTimer = null;
         this.favEtaCache = new Map();
         this.refreshTimer = null;
         this.homeRefreshTimer = null;
@@ -44,6 +50,7 @@ class App {
         this.bindNav();
         this.bindSearch();
         this.bindHeader();
+        this.bindStealthMemo();
         await I18n.init();
         await this.loadData();
         this.resolveActiveScene(true);
@@ -78,19 +85,43 @@ class App {
     // ---------- data ----------
 
     async loadData() {
-        const [favorites, folders, settings, detectedContext, sceneOverride] = await Promise.all([
+        const [favorites, folders, settings, detectedContext, sceneOverride, raceGroups, weatherCache, etaDriftMap, stealthMemo, silentAlert] = await Promise.all([
             Storage.getFavorites(),
             Storage.getFolders(),
             Storage.getSettings(),
             Storage.getDetectedContext(),
-            Storage.getSceneOverride()
+            Storage.getSceneOverride(),
+            Storage.getRaceGroups(),
+            Storage.getWeatherCache(),
+            Storage.getEtaDriftMap(),
+            Storage.getStealthMemo(),
+            Storage.getSilentAlert()
         ]);
         this.favorites = favorites || [];
         this.folders = folders || [];
         this.settings = settings || Storage.getDefaultSettings();
         this.detectedContext = detectedContext || {};
         this.sceneOverride = sceneOverride || { mode: 'auto' };
+        this.raceGroups = raceGroups || [];
+        this.weatherCache = weatherCache || null;
+        this.etaDriftMap = etaDriftMap || {};
+        this.stealthMemo = stealthMemo || '';
+        this.silentAlert = silentAlert || null;
         this.stealthMode = Boolean(this.settings.stealthMode);
+        const memoEl = $('stealth-memo-input');
+        if (memoEl && memoEl.value !== this.stealthMemo) memoEl.value = this.stealthMemo;
+    }
+
+    bindStealthMemo() {
+        const memoEl = $('stealth-memo-input');
+        if (!memoEl) return;
+        memoEl.addEventListener('input', () => {
+            this.stealthMemo = memoEl.value;
+            clearTimeout(this.memoSaveTimer);
+            this.memoSaveTimer = setTimeout(() => {
+                Storage.saveStealthMemo(this.stealthMemo);
+            }, 220);
+        });
     }
 
     effectiveStealth() {
@@ -98,10 +129,11 @@ class App {
     }
 
     resolveActiveScene(applyTab = false) {
+        const ctxWithWeather = { ...this.detectedContext, weather: this.weatherCache };
         this.resolvedScene = SceneEngine.resolveScene(
             this.folders,
             this.favorites,
-            this.detectedContext,
+            ctxWithWeather,
             this.sceneOverride,
             { requireFavorites: true }
         );
@@ -196,6 +228,11 @@ class App {
         });
     }
 
+    _stealthHeaderTitle() {
+        const custom = String(this.settings?.stealthTitle || '').trim();
+        return custom || I18n.t('header.stealth_title');
+    }
+
     applyStealthMode(on) {
         document.body.classList.toggle('stealth-mode', Boolean(on));
         const btn = $('stealth-btn');
@@ -208,11 +245,36 @@ class App {
             iconUse.setAttribute('href', `../icons/sprite.svg#icon-${on ? 'eye' : 'eye-off'}`);
         }
         if (this.view !== 'view-details') {
-            $('header-title').textContent = on ? I18n.t('header.stealth_title') : 'EasyETA';
+            $('header-title').textContent = on ? this._stealthHeaderTitle() : 'EasyETA';
         }
+        const memoBar = $('stealth-memo-bar');
+        const memoInput = $('stealth-memo-input');
+        if (memoBar) memoBar.classList.toggle('hidden', !on);
+        if (memoInput) memoInput.placeholder = I18n.t('stealth.memo_ph');
         const toggle = $('set-stealth');
         if (toggle) toggle.checked = Boolean(this.stealthMode);
+        this.renderSilentAlertBar();
         if (this.view === 'view-home') this.renderSceneBar();
+    }
+
+    renderSilentAlertBar() {
+        const bar = $('silent-alert-bar');
+        if (!bar) return;
+        const alert = this.silentAlert;
+        const active = Boolean(alert?.at && (Date.now() - alert.at < 10 * 60 * 1000));
+        if (!active) {
+            bar.classList.add('hidden');
+            return;
+        }
+        bar.classList.remove('hidden');
+        const txt = alert.title || I18n.t('stealth.silent_alert');
+        bar.innerHTML = `<span>${escapeHtml(I18n.t('stealth.silent_alert'))} · ${escapeHtml(txt)}</span><button type="button" id="dismiss-silent-alert">${escapeHtml(I18n.t('stealth.clear_alert'))}</button>`;
+        $('dismiss-silent-alert')?.addEventListener('click', async () => {
+            this.silentAlert = null;
+            bar.classList.add('hidden');
+            await Storage.saveSilentAlert(null);
+            chrome.runtime.sendMessage({ action: 'clearSilentAlert' }).catch(() => {});
+        });
     }
 
     async toggleStealthMode(forceVal) {
@@ -301,21 +363,30 @@ class App {
         const bar = $('scene-bar');
         if (!bar) return;
         const resolved = this.resolvedScene;
-        if (!resolved || (!resolved.scene && !resolved.isManual)) {
+        const weather = this.settings.weatherEnabled !== false ? this.weatherCache : null;
+        const isZh = I18n.getLang() === 'zh-HK';
+        const stealth = this.effectiveStealth();
+        const weatherText = weather
+            ? (stealth ? (isZh ? weather.stealthTextTc : weather.stealthTextEn) : (isZh ? weather.badgeTextTc : weather.badgeTextEn))
+            : '';
+
+        if ((!resolved || (!resolved.scene && !resolved.isManual)) && !weatherText) {
             bar.classList.add('hidden');
             return;
         }
-        const isManual = Boolean(resolved.isManual);
-        const stealth = this.effectiveStealth();
-        const sceneName = resolved.scene ? resolved.scene.name : I18n.t('scene.all_routes');
-        const reasonIcons = { network: '🌐', location: '📍', time: '🕒', manual: '✋' };
-        const reasons = (resolved.matchedTriggers || [])
+        const isManual = Boolean(resolved?.isManual);
+        const sceneName = resolved?.scene ? resolved.scene.name : I18n.t('scene.all_routes');
+        const reasonIcons = { weather: '🌧', network: '🌐', location: '📍', time: '🕒', manual: '✋' };
+        const reasons = (resolved?.matchedTriggers || [])
             .map(t => `<span class="scene-reason">${stealth ? '' : `${reasonIcons[t] || ''} `}${escapeHtml(I18n.t(`scene.reason.${t}`))}</span>`)
             .join('');
         const displayName = isManual
             ? `${I18n.t('scene.manual_label')} · ${sceneName}`
             : (stealth ? sceneName : `⚡ ${sceneName}`);
-        const colorStyle = resolved.scene?.color ? `style="--scene-color:${escapeHtml(resolved.scene.color)}"` : '';
+        const colorStyle = resolved?.scene?.color ? `style="--scene-color:${escapeHtml(resolved.scene.color)}"` : '';
+        const weatherPill = weatherText
+            ? `<span class="weather-pill ${weather?.isSevere ? 'severe' : ''}">${escapeHtml(weatherText)}</span>`
+            : '';
 
         bar.classList.remove('hidden');
         bar.innerHTML = `
@@ -324,6 +395,7 @@ class App {
                 <span class="scene-name">${escapeHtml(displayName)}</span>
                 <span class="scene-reasons">${reasons}</span>
             </div>
+            ${weatherPill}
             ${isManual ? `<button type="button" id="resume-auto-btn" class="scene-auto-btn">${escapeHtml(I18n.t('scene.resume_auto'))}</button>` : ''}`;
 
         const resumeBtn = $('resume-auto-btn');
@@ -366,7 +438,11 @@ class App {
             btn.addEventListener('click', async () => {
                 const targetId = btn.dataset.favTab;
                 this.favTab = targetId;
-                const autoResolved = SceneEngine.resolveScene(this.folders, this.favorites, this.detectedContext, null, { requireFavorites: true });
+                const autoResolved = SceneEngine.resolveScene(
+                    this.folders, this.favorites,
+                    { ...this.detectedContext, weather: this.weatherCache },
+                    null, { requireFavorites: true }
+                );
                 if (targetId === autoResolved.folderId) {
                     this.sceneOverride = { mode: 'auto' };
                 } else {
@@ -391,6 +467,13 @@ class App {
             : this.favorites.filter(f => f.folder === this.favTab);
     }
 
+    _activeRaceGroup() {
+        const groups = Array.isArray(this.raceGroups) ? this.raceGroups : [];
+        return groups.find(g => g.folderId === this.favTab)
+            || (this.favTab === 'all' ? groups.find(g => !g.folderId || g.folderId === 'all') : null)
+            || null;
+    }
+
     _getCachedFavEtas(favId) {
         const entry = this.favEtaCache.get(favId);
         if (!entry || Date.now() - entry.fetchedAt > 90000) return null;
@@ -403,10 +486,96 @@ class App {
                 : e);
     }
 
+    _buildFavMetaHtml(fav, annotatedEtas, driftMinutes = 0) {
+        const stealth = this.effectiveStealth();
+        const isZh = I18n.getLang() === 'zh-HK';
+        const showWalk = this.settings.showLeaveCountdown !== false;
+        const scene = this.resolvedScene?.scene || null;
+        const walk = SceneEngine.getWalkMinutes(fav, scene);
+        const pills = [];
+
+        if (showWalk && walk > 0) {
+            const firstCatchable = (annotatedEtas || []).find(e => e.catchable && Number.isFinite(e.minutes));
+            if (firstCatchable && Number.isFinite(firstCatchable.leaveInMinutes)) {
+                if (firstCatchable.leaveStatus === 'leave_now') {
+                    pills.push(`<span class="meta-pill leave-now">${stealth ? '' : '🏃 '}${escapeHtml(I18n.t('walk.leave_now'))}</span>`);
+                } else if (firstCatchable.leaveInMinutes <= 12) {
+                    pills.push(`<span class="meta-pill leave-soon">${escapeHtml(I18n.t('walk.leave_in', { min: firstCatchable.leaveInMinutes }))}</span>`);
+                }
+            } else if ((annotatedEtas || []).length) {
+                pills.push(`<span class="meta-pill">${escapeHtml(walk)}${isZh ? '分步程' : 'm walk'}</span>`);
+            }
+        }
+        if ((annotatedEtas || []).some(e => e.isLast)) {
+            pills.push(`<span class="meta-pill last">${escapeHtml(I18n.t('eta.last_bus'))}</span>`);
+        }
+        if (driftMinutes >= 3) {
+            pills.push(`<span class="meta-pill delay">${escapeHtml(I18n.t('eta.delay', { min: driftMinutes }))}</span>`);
+        }
+        if (fav.transferToFavId && Number(fav.transferRideMinutes) > 0 && annotatedEtas?.[0]) {
+            const leg2 = this.favorites.find(f => f.id === fav.transferToFavId);
+            const leg2Etas = leg2 ? this._getCachedFavEtas(leg2.id) : null;
+            if (leg2 && leg2Etas?.length) {
+                const chain = SceneEngine.computeTransferChain(annotatedEtas[0], fav.transferRideMinutes, leg2Etas);
+                if (chain) {
+                    const txt = chain.waitMinutes != null
+                        ? I18n.t('transfer.summary', { time: chain.arriveTimeStr, wait: chain.waitMinutes })
+                        : I18n.t('transfer.no_leg2', { time: chain.arriveTimeStr });
+                    pills.push(`<span class="meta-pill transfer">${stealth ? '' : '⇄ '}${escapeHtml(leg2.route)} · ${escapeHtml(txt)}</span>`);
+                }
+            }
+        }
+        return pills.length ? `<div class="fav-meta-row">${pills.join('')}</div>` : '';
+    }
+
+    renderRaceCard() {
+        const card = $('race-card');
+        if (!card) return;
+        const group = this._activeRaceGroup();
+        const visibleFavs = this._visibleFavorites();
+        if (!group || !Array.isArray(group.favIds) || group.favIds.length < 2) {
+            card.classList.add('hidden');
+            return;
+        }
+        const scene = this.resolvedScene?.scene || null;
+        const pool = group.favIds
+            .map(id => visibleFavs.find(f => f.id === id) || this.favorites.find(f => f.id === id))
+            .filter(Boolean)
+            .map(fav => ({ fav, etas: this._getCachedFavEtas(fav.id) || [], walkMinutes: SceneEngine.getWalkMinutes(fav, scene) }));
+
+        const entries = SceneEngine.buildRaceEntries(pool, scene, 5);
+        if (!entries.length) {
+            card.classList.add('hidden');
+            return;
+        }
+        const stealth = this.effectiveStealth();
+        const isZh = I18n.getLang() === 'zh-HK';
+        card.classList.remove('hidden');
+        card.innerHTML = `
+            <div class="race-head">
+                <span>${stealth ? '' : '🏁 '}${escapeHtml(group.name || I18n.t('race.title'))}</span>
+                <span>${escapeHtml(isZh ? '最快上車榜' : 'Next catchable')}</span>
+            </div>
+            <div class="race-strip">
+                ${entries.map((e, i) => `
+                    <div class="race-pill ${i === 0 ? 'winner' : ''} ${e.leaveStatus === 'leave_now' ? 'leave-now' : ''}" data-race-fav="${escapeHtml(e.fav.id)}">
+                        <span class="r-route">${escapeHtml(e.route)}</span>
+                        <span class="r-min">${e.minutes <= 0 ? (isZh ? '到' : 'Now') : `${e.minutes}m`}</span>
+                    </div>`).join('')}
+            </div>`;
+        card.querySelectorAll('.race-pill').forEach(el => {
+            el.addEventListener('click', () => {
+                const fav = this.favorites.find(f => f.id === el.dataset.raceFav);
+                if (fav) this.openDetails(this.variantOfFav(fav), { focusStop: fav.stopId, focusSeq: fav.stopSeq });
+            });
+        });
+    }
+
     async renderFavorites() {
         const list = $('favorites-list');
         const favs = this._visibleFavorites();
         this.homeSeq++;
+        this.renderRaceCard();
 
         if (favs.length === 0) {
             list.innerHTML = `<div class="empty-state">
@@ -419,6 +588,9 @@ class App {
             return;
         }
 
+        const scene = this.resolvedScene?.scene || null;
+        const showWalk = this.settings.showLeaveCountdown !== false;
+
         list.innerHTML = favs.map(fav => {
             const destText = localized(fav.dest_tc, fav.dest_en) || fav.dest || '';
             const stopText = localized(fav.stopNameTc, fav.stopName) || fav.stopName || '';
@@ -427,14 +599,18 @@ class App {
                 ? `${destText ? `→ ${destText} · ` : ''}${stopText}`
                 : stopText;
             const cached = this._getCachedFavEtas(fav.id);
+            const walk = showWalk ? SceneEngine.getWalkMinutes(fav, scene) : 0;
+            const annotated = cached ? SceneEngine.annotateWalkStatus(cached, walk) : null;
+            const metaHtml = annotated ? this._buildFavMetaHtml(fav, annotated, this.favEtaCache.get(fav.id)?.driftMinutes || 0) : '';
             return `
             <div class="list-item fav-row" data-id="${escapeHtml(fav.id)}">
                 <div class="route-badge ${escapeHtml(fav.provider)}">${escapeHtml(fav.route)}</div>
                 <div class="list-content">
                     <div class="list-title">${escapeHtml(title)}</div>
                     <div class="list-subtitle">${escapeHtml(subtitle)}</div>
+                    <div class="fav-meta-slot" data-meta-for="${escapeHtml(fav.id)}">${metaHtml}</div>
                 </div>
-                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${cached ? etaChips(cached) : etaSkeletonChips(2)}</div>
+                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${annotated ? etaChips(annotated) : etaSkeletonChips(2)}</div>
             </div>`;
         }).join('');
 
@@ -453,20 +629,36 @@ class App {
         const favs = this._visibleFavorites();
         if (!favs.length) return;
         const seq = this.homeSeq;
+        const scene = this.resolvedScene?.scene || null;
+        const showWalk = this.settings.showLeaveCountdown !== false;
+        const mergeJoint = this.settings.mergeJointRoutes !== false;
+        const nowTs = Date.now();
 
         await Promise.all(favs.map(async fav => {
             let etas;
             try {
-                etas = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, options);
+                const raw = await API.getStopRouteEtas(fav.stopId, this.variantOfFav(fav), fav.stopSeq ?? null, {
+                    ...options,
+                    mergeJoint
+                });
+                const walk = showWalk ? SceneEngine.getWalkMinutes(fav, scene) : 0;
+                etas = SceneEngine.annotateWalkStatus(API.annotateLastBus(raw), walk);
             } catch (_) {
                 return;
             }
-            this.favEtaCache.set(fav.id, { etas, fetchedAt: Date.now() });
+            const driftInfo = API.computeEtaDrift(this.etaDriftMap?.[fav.id], etas, nowTs);
+            if (etas[0] && Number.isFinite(etas[0].ts)) {
+                this.etaDriftMap[fav.id] = { ts: etas[0].ts, capturedAt: nowTs };
+            }
+            this.favEtaCache.set(fav.id, { etas, driftMinutes: driftInfo.driftMinutes, fetchedAt: nowTs });
             if (seq !== this.homeSeq || this.view !== 'view-home') return;
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
             if (slot) slot.innerHTML = etaChips(etas);
+            const metaSlot = list.querySelector(`[data-meta-for="${CSS.escape(fav.id)}"]`);
+            if (metaSlot) metaSlot.innerHTML = this._buildFavMetaHtml(fav, etas, driftInfo.driftMinutes);
         }));
         if (seq === this.homeSeq) {
+            this.renderRaceCard();
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         }
     }
@@ -1114,6 +1306,41 @@ class App {
             </div>
             <div class="list-item">
                 <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.stealth_title')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.stealth_title_desc')}</div>
+                </div>
+                <input type="text" class="setting-text-input" id="set-stealth-title" maxlength="24" placeholder="${escapeHtml(I18n.t('settings.stealth_title_ph'))}">
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.silent_alerts')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.silent_alerts_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-silent-alerts"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.leave_countdown')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.leave_countdown_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-leave-cd"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.merge_joint')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.merge_joint_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-merge-joint"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.weather_enabled')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.weather_enabled_desc')}</div>
+                </div>
+                <label class="toggle-switch"><input type="checkbox" id="set-weather"><span class="slider"></span></label>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
                     <div class="list-title">${I18n.t('settings.toolbar_badge')}</div>
                     <div class="list-subtitle">${I18n.t('settings.toolbar_badge_desc')}</div>
                 </div>
@@ -1167,6 +1394,49 @@ class App {
         stealth.checked = Boolean(this.stealthMode);
         stealth.addEventListener('change', () => {
             this.toggleStealthMode(stealth.checked);
+        });
+
+        const stealthTitleEl = $('set-stealth-title');
+        stealthTitleEl.value = this.settings.stealthTitle || '';
+        stealthTitleEl.addEventListener('input', async () => {
+            this.settings = { ...this.settings, stealthTitle: stealthTitleEl.value.trim() };
+            if (this.effectiveStealth() && this.view !== 'view-details') {
+                $('header-title').textContent = this._stealthHeaderTitle();
+            }
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+
+        const silentAlerts = $('set-silent-alerts');
+        silentAlerts.checked = this.settings.silentAlertsInStealth !== false;
+        silentAlerts.addEventListener('change', async () => {
+            this.settings = { ...this.settings, silentAlertsInStealth: silentAlerts.checked };
+            await Storage.saveSettings(this.settings);
+        });
+
+        const leaveCd = $('set-leave-cd');
+        leaveCd.checked = this.settings.showLeaveCountdown !== false;
+        leaveCd.addEventListener('change', async () => {
+            this.settings = { ...this.settings, showLeaveCountdown: leaveCd.checked };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            if (this.view === 'view-home') this.renderFavorites();
+        });
+
+        const mergeJoint = $('set-merge-joint');
+        mergeJoint.checked = this.settings.mergeJointRoutes !== false;
+        mergeJoint.addEventListener('change', async () => {
+            this.settings = { ...this.settings, mergeJointRoutes: mergeJoint.checked };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge', forceRefresh: true }).catch(() => {});
+        });
+
+        const weatherToggle = $('set-weather');
+        weatherToggle.checked = this.settings.weatherEnabled !== false;
+        weatherToggle.addEventListener('change', async () => {
+            this.settings = { ...this.settings, weatherEnabled: weatherToggle.checked };
+            await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge', forceWeather: weatherToggle.checked }).catch(() => {});
         });
 
         const badge = $('set-badge');
@@ -1233,7 +1503,7 @@ class App {
             $('search-results').innerHTML = this.searchHint();
         }
         if (this.view !== 'view-details') {
-            $('header-title').textContent = this.effectiveStealth() ? I18n.t('header.stealth_title') : 'EasyETA';
+            $('header-title').textContent = this.effectiveStealth() ? this._stealthHeaderTitle() : 'EasyETA';
         }
         const stealthBtn = $('stealth-btn');
         if (stealthBtn) stealthBtn.title = I18n.t('stealth.tooltip');
@@ -1263,10 +1533,15 @@ function escapeHtml(text) {
 // Up to three minute-chips; "–" when the operator has nothing scheduled.
 function etaChips(etas) {
     if (!etas || !etas.length) return '<span class="eta-chip muted">–</span>';
+    const isZh = I18n.getLang() === 'zh-HK';
+    const hasMixedOps = new Set(etas.map(e => e._op).filter(Boolean)).size > 1;
     return etas.slice(0, 3).map(e => {
-        const cls = e.minutes <= 0 ? 'now' : e.minutes <= 5 ? 'soon' : '';
+        const miss = e.catchable === false;
+        const cls = miss ? 'miss' : e.minutes <= 0 ? 'now' : e.minutes <= 5 ? 'soon' : '';
         const label = e.minutes <= 0 ? I18n.t('details.arriving') : `${e.minutes}`;
-        return `<span class="eta-chip ${cls}" title="${escapeHtml(e.time)}">${label}</span>`;
+        const opMark = hasMixedOps && e._op ? `<span class="eta-op-dot">${e._op === 'ctb' ? (isZh ? '城' : 'C') : (isZh ? '九' : 'K')}</span>` : '';
+        const tip = `${e.time || ''}${miss ? ` · ${I18n.t('walk.miss')}` : ''}${e.isLast ? ` · ${I18n.t('eta.last_bus')}` : ''}`;
+        return `<span class="eta-chip ${cls}" title="${escapeHtml(tip)}">${label}${opMark}</span>`;
     }).join('');
 }
 

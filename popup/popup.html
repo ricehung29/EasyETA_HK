@@ -29,8 +29,13 @@
         <main class="main-content">
             <!-- HOME -->
             <section id="view-home" class="view active">
+                <div id="stealth-memo-bar" class="stealth-memo-bar hidden">
+                    <textarea id="stealth-memo-input" class="stealth-memo-input" rows="3" placeholder="Meeting notes / TODOs..."></textarea>
+                </div>
+                <div id="silent-alert-bar" class="silent-alert-bar hidden"></div>
                 <div id="scene-bar" class="scene-bar hidden"></div>
                 <div id="fav-tabs" class="tab-group"></div>
+                <div id="race-card" class="race-card hidden"></div>
                 <div id="favorites-list" class="section-group"></div>
                 <div class="section-title" data-section="recent">
                     <span data-i18n="home.recent">Recent Searches</span>
@@ -96,6 +101,8 @@
 
     <script src="../scripts/storage.js"></script>
     <script src="../scripts/i18n.js"></script>
+    <script src="../scripts/transit-data.js"></script>
+    <script src="../scripts/weather-engine.js"></script>
     <script src="../scripts/api.js"></script>
     <script src="../scripts/scene-engine.js"></script>
     <script src="popup.js"></script>

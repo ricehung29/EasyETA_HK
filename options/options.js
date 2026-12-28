@@ -5,6 +5,8 @@ let state = {
     favorites: [],
     folders: [],
     rules: [],
+    raceGroups: [],
+    weatherCache: null,
     detectedContext: {},
     sceneOverride: { mode: 'auto' },
     settings: {},
@@ -64,6 +66,8 @@ async function loadData() {
     state.rules = await Storage.getRules() || [];
     state.detectedContext = await Storage.getDetectedContext();
     state.sceneOverride = await Storage.getSceneOverride();
+    state.raceGroups = await Storage.getRaceGroups();
+    state.weatherCache = await Storage.getWeatherCache();
     state.settings = await Storage.getSettings();
 
     // Migrate old folders with timeslotId to new timeslot object
@@ -421,6 +425,38 @@ function setupSettings() {
             await Storage.saveSettings(state.settings);
         });
     }
+
+    // Templates & Race Groups buttons
+    document.getElementById('sceneTemplatesBtn')?.addEventListener('click', openTemplatesModal);
+    document.getElementById('manageRaceGroupsBtn')?.addEventListener('click', openRaceGroupsModal);
+
+    // v1.4.0 Settings controls
+    const stealthTitleInput = document.getElementById('setting-stealth-title');
+    if (stealthTitleInput) {
+        stealthTitleInput.value = state.settings?.stealthTitle || '';
+        stealthTitleInput.addEventListener('input', async () => {
+            state.settings = { ...state.settings, stealthTitle: stealthTitleInput.value.trim() };
+            await Storage.saveSettings(state.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+    }
+    const bindSimpleToggle = (id, key, defaultOn = true, sendSync = false) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const val = state.settings?.[key] !== undefined ? Boolean(state.settings[key]) : defaultOn;
+        el.classList.toggle('active', val);
+        el.addEventListener('click', async () => {
+            const nextVal = !el.classList.contains('active');
+            el.classList.toggle('active', nextVal);
+            state.settings = { ...state.settings, [key]: nextVal };
+            await Storage.saveSettings(state.settings);
+            if (sendSync) chrome.runtime.sendMessage({ action: 'syncSceneBadge', forceRefresh: key === 'mergeJointRoutes', forceWeather: key === 'weatherEnabled' && nextVal }).catch(() => {});
+        });
+    };
+    bindSimpleToggle('setting-silent-alerts', 'silentAlertsInStealth', true, false);
+    bindSimpleToggle('setting-leave-cd', 'showLeaveCountdown', true, true);
+    bindSimpleToggle('setting-merge-joint', 'mergeJointRoutes', true, true);
+    bindSimpleToggle('setting-weather-enabled', 'weatherEnabled', true, true);
 }
 
 function localized(tc, en) {
@@ -477,10 +513,16 @@ function renderFavoriteRowHtml(fav) {
 function renderLiveContextBar() {
     const bar = document.getElementById('liveContextBar');
     if (!bar) return;
+    const isZh = I18n.getLang() === 'zh-HK';
     const net = state.detectedContext?.network;
     const loc = state.detectedContext?.location;
+    const weather = state.weatherCache;
     const hk = SceneEngine.getHkTimeParts();
-    const resolved = SceneEngine.resolveScene(state.folders, state.favorites, state.detectedContext, null, { requireFavorites: false });
+    const resolved = SceneEngine.resolveScene(
+        state.folders, state.favorites,
+        { ...state.detectedContext, weather },
+        null, { requireFavorites: false }
+    );
 
     const netText = net?.ip
         ? `${escapeHtml(net.ip)}${net.org ? ` · ${escapeHtml(net.org)}` : ''}`
@@ -488,6 +530,10 @@ function renderLiveContextBar() {
     const locText = (loc && Number.isFinite(Number(loc.lat)))
         ? `${Number(loc.lat).toFixed(4)}, ${Number(loc.lng).toFixed(4)}`
         : escapeHtml(I18n.t('scene.not_detected'));
+    const weatherText = weather
+        ? escapeHtml(isZh ? weather.summaryTc : weather.summaryEn)
+        : escapeHtml(I18n.t('scene.not_detected'));
+    const weatherCls = weather?.isSevere ? 'weather-severe' : (weather?.isRaining || weather?.typhoonLevel > 0 ? 'weather-active' : '');
     const sceneText = resolved.scene
         ? `⚡ ${escapeHtml(resolved.scene.name)}`
         : escapeHtml(I18n.t('scene.none_active'));
@@ -496,12 +542,32 @@ function renderLiveContextBar() {
         <span class="ctx-pill"><span class="ctx-label">🕒 HKT</span><span>${escapeHtml(hk.time)}</span></span>
         <span class="ctx-pill"><span class="ctx-label">🌐 ${escapeHtml(I18n.t('scene.current_network'))}</span><span id="ctxNetVal">${netText}</span></span>
         <span class="ctx-pill"><span class="ctx-label">📍 ${escapeHtml(I18n.t('scene.current_location'))}</span><span id="ctxLocVal">${locText}</span></span>
+        <span class="ctx-pill ${weatherCls}"><span class="ctx-label">🌦 ${escapeHtml(I18n.t('scene.weather_now'))}</span><span id="ctxWeatherVal">${weatherText}</span></span>
         <span class="ctx-pill ${resolved.scene ? 'active-scene' : ''}"><span class="ctx-label">${escapeHtml(I18n.t('scene.active_now'))}</span><span>${sceneText}</span></span>
         <div class="ctx-actions">
             <button type="button" class="btn-secondary btn-xs" id="detectNetworkBtn">${escapeHtml(I18n.t('scene.detect_network'))}</button>
             <button type="button" class="btn-secondary btn-xs" id="detectLocationBtn">${escapeHtml(I18n.t('scene.detect_location'))}</button>
+            <button type="button" class="btn-secondary btn-xs" id="refreshWeatherBtn">${escapeHtml(I18n.t('scene.refresh_weather'))}</button>
         </div>
     `;
+
+    document.getElementById('refreshWeatherBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = I18n.t('scene.detecting');
+        try {
+            const w = await WeatherEngine.fetchWeather();
+            state.weatherCache = w;
+            await Storage.saveWeatherCache(w);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            renderFoldersAndFavorites();
+        } catch (err) {
+            btn.disabled = false;
+            btn.textContent = orig;
+            showCustomModal({ title: I18n.t('scene.weather_now'), message: escapeHtml(err.message), confirmText: I18n.t('modal.confirm') });
+        }
+    });
 
     document.getElementById('detectNetworkBtn')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
@@ -545,9 +611,13 @@ function renderLiveContextBar() {
 }
 
 function renderSceneTriggerPills(folder, isLive) {
+    const isZh = I18n.getLang() === 'zh-HK';
     const pills = [];
     if (isLive) {
         pills.push(`<span class="trigger-pill live">⚡ ${escapeHtml(I18n.t('scene.auto_label'))}</span>`);
+    }
+    if (folder.weatherTrigger && folder.weatherTrigger !== 'none') {
+        pills.push(`<span class="trigger-pill weather">🌧 ${escapeHtml(I18n.t(`scene.weather_${folder.weatherTrigger}`))}</span>`);
     }
     if (folder.networkRules?.enabled) {
         const netLabel = folder.networkRules.label || (folder.networkRules.ips || []).join(', ') || folder.networkRules.orgKeyword || I18n.t('scene.reason.network');
@@ -557,6 +627,9 @@ function renderSceneTriggerPills(folder, isLive) {
         const locLabel = folder.locationRule.label || I18n.t('scene.reason.location');
         const radius = Number(folder.locationRule.radiusMeters) || 500;
         pills.push(`<span class="trigger-pill loc">📍 ${escapeHtml(locLabel)} · ${radius}m</span>`);
+    }
+    if (Number(folder.defaultWalkMinutes) > 0) {
+        pills.push(`<span class="trigger-pill walk">🏃 ${Number(folder.defaultWalkMinutes)}${isZh ? '分步程' : 'm walk'}</span>`);
     }
     if (folder.autoStealth) {
         pills.push(`<span class="trigger-pill stealth">🕶️ ${escapeHtml(I18n.t('settings.stealth_mode'))}</span>`);
@@ -571,7 +644,11 @@ function renderFoldersAndFavorites() {
     updateFolderCounts();
     renderLiveContextBar();
 
-    const resolved = SceneEngine.resolveScene(state.folders, state.favorites, state.detectedContext, null, { requireFavorites: false });
+    const resolved = SceneEngine.resolveScene(
+        state.folders, state.favorites,
+        { ...state.detectedContext, weather: state.weatherCache },
+        null, { requireFavorites: false }
+    );
 
     // Get favorites not in any folder
     const unassignedFavorites = state.favorites.filter(fav => !fav.folder);
@@ -1072,30 +1149,60 @@ async function handleEditFavorite(id) {
     const stop = favDisplayStop(fav);
     const routeTitle = dest ? `${fav.route} → ${dest}` : fav.route;
 
+    const otherFavOptions = state.favorites
+        .filter(f => f.id !== fav.id)
+        .map(f => {
+            const lbl = `${f.route} · ${f.nickname || favDisplayStop(f)}`;
+            return `<option value="${escapeHtml(f.id)}" ${fav.transferToFavId === f.id ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
+        }).join('');
+
     const modalHtml = `
         <div id="favoriteModal" class="modal" style="display: flex;">
-            <div class="modal-content" style="max-width: 400px;">
+            <div class="modal-content" style="max-width: 440px;">
                 <div class="modal-header">
                     <h3 class="modal-title">${escapeHtml(I18n.t('options.edit_favorite'))}</h3>
                     <button class="close-btn" id="favoriteCloseBtn">&times;</button>
                 </div>
                 <div class="modal-body">
-                    <div class="favorite-info" style="margin-bottom: 18px; padding: 14px 16px; background: var(--surface-alt); border: 1px solid var(--separator-color); border-radius: 16px;">
+                    <div class="favorite-info" style="margin-bottom: 16px; padding: 14px 16px; background: var(--surface-alt); border: 1px solid var(--separator-color); border-radius: 16px;">
                         <div style="font-weight: 600; margin-bottom: 5px;">${providerChip(fav.provider)}${escapeHtml(routeTitle)}</div>
                         <div style="color: var(--text-secondary); font-size: 14px;">${escapeHtml(stop)}</div>
                     </div>
 
-                    <div class="form-group" style="margin-bottom: 14px;">
-                        <label for="favoriteNicknameInput" style="display: block; margin-bottom: 8px; font-weight: 500;">${escapeHtml(I18n.t('fav.nickname'))}</label>
+                    <div class="form-group" style="margin-bottom: 12px;">
+                        <label for="favoriteNicknameInput" style="display: block; margin-bottom: 6px; font-weight: 500;">${escapeHtml(I18n.t('fav.nickname'))}</label>
                         <input type="text" id="favoriteNicknameInput" class="form-input" maxlength="40" value="${escapeHtml(fav.nickname || '')}" placeholder="${escapeHtml(I18n.t('fav.nickname_placeholder'))}" style="width: 100%;">
                     </div>
 
-                    <div class="form-group">
-                        <label for="favoriteFolderSelect" style="display: block; margin-bottom: 8px; font-weight: 500;">${escapeHtml(I18n.t('options.folder'))}</label>
-                        <select id="favoriteFolderSelect" class="form-select" style="width: 100%;">
-                            <option value="" ${!fav.folder ? 'selected' : ''}>${escapeHtml(I18n.t('options.no_folder'))}</option>
-                            ${folderOptions}
-                        </select>
+                    <div class="scene-grid-2" style="margin-bottom: 12px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="favoriteFolderSelect" style="display: block; margin-bottom: 6px; font-weight: 500;">${escapeHtml(I18n.t('options.folder'))}</label>
+                            <select id="favoriteFolderSelect" class="form-select" style="width: 100%;">
+                                <option value="" ${!fav.folder ? 'selected' : ''}>${escapeHtml(I18n.t('options.no_folder'))}</option>
+                                ${folderOptions}
+                            </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="favoriteWalkInput" style="display: block; margin-bottom: 6px; font-weight: 500;">${escapeHtml(I18n.t('walk.label'))}</label>
+                            <input type="number" id="favoriteWalkInput" class="form-input" min="0" max="60" value="${fav.walkMinutes != null ? escapeHtml(String(fav.walkMinutes)) : ''}" placeholder="7">
+                        </div>
+                    </div>
+
+                    <div class="scene-rule-box" style="margin-top: 8px; padding: 12px;">
+                        <div style="font-size: 12.5px; font-weight: 700; margin-bottom: 8px;">⇄ ${escapeHtml(I18n.t('transfer.title'))}</div>
+                        <div class="scene-grid-2">
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label for="favTransferTo" class="form-label">${escapeHtml(I18n.t('transfer.to'))}</label>
+                                <select id="favTransferTo" class="form-select">
+                                    <option value="">${escapeHtml(I18n.t('transfer.none'))}</option>
+                                    ${otherFavOptions}
+                                </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label for="favTransferMin" class="form-label">${escapeHtml(I18n.t('transfer.ride_min'))}</label>
+                                <input type="number" id="favTransferMin" class="form-input" min="1" max="120" value="${fav.transferRideMinutes ? escapeHtml(String(fav.transferRideMinutes)) : ''}" placeholder="25">
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -1118,8 +1225,14 @@ async function handleEditFavorite(id) {
     document.getElementById('favoriteSaveBtn').addEventListener('click', async () => {
         const newFolderId = document.getElementById('favoriteFolderSelect').value;
         const nickname = document.getElementById('favoriteNicknameInput').value.trim();
+        const walkRaw = document.getElementById('favoriteWalkInput').value.trim();
+        const transferTo = document.getElementById('favTransferTo').value;
+        const transferMinRaw = document.getElementById('favTransferMin').value.trim();
         fav.folder = newFolderId || undefined;
         fav.nickname = nickname;
+        fav.walkMinutes = walkRaw !== '' ? Math.max(0, Math.min(60, Number(walkRaw))) : undefined;
+        fav.transferToFavId = transferTo || '';
+        fav.transferRideMinutes = transferTo && transferMinRaw !== '' ? Math.max(1, Math.min(120, Number(transferMinRaw))) : undefined;
         await Storage.saveFavorites(state.favorites);
         updateFolderCounts();
         renderFoldersAndFavorites();
@@ -1246,10 +1359,13 @@ function readSceneExtrasFromModal() {
 
     const autoStealth = Boolean(document.getElementById('sceneAutoStealth')?.checked);
     const badgeSel = document.getElementById('sceneBadgeTarget')?.value || 'soonest';
-    const badgeMode = (badgeSel === 'soonest' || badgeSel === 'first') ? badgeSel : 'specific';
+    const badgeMode = (badgeSel === 'soonest' || badgeSel === 'first' || badgeSel === 'race') ? badgeSel : 'specific';
     const badgeFavId = badgeMode === 'specific' ? badgeSel : '';
+    const weatherTrigger = document.getElementById('sceneWeatherTrigger')?.value || 'none';
+    const walkRaw = document.getElementById('sceneDefaultWalk')?.value;
+    const defaultWalkMinutes = walkRaw !== '' && walkRaw != null ? Math.max(0, Math.min(60, Number(walkRaw))) : 0;
 
-    return { networkRules, locationRule, autoStealth, badgeMode, badgeFavId };
+    return { networkRules, locationRule, autoStealth, badgeMode, badgeFavId, weatherTrigger, defaultWalkMinutes };
 }
 
 function openFolderEditor(folderId = null) {
@@ -1285,12 +1401,16 @@ function openFolderEditor(folderId = null) {
 
     const badgeOptions = `
         <option value="soonest" ${badgeCurrentVal === 'soonest' ? 'selected' : ''}>${escapeHtml(I18n.t('scene.badge_soonest'))}</option>
+        <option value="race" ${badgeCurrentVal === 'race' ? 'selected' : ''}>${escapeHtml(I18n.t('scene.badge_race'))}</option>
         <option value="first" ${badgeCurrentVal === 'first' ? 'selected' : ''}>${escapeHtml(I18n.t('scene.badge_first'))}</option>
         ${sceneFavs.map(f => {
             const label = f.nickname ? `${f.route} · ${f.nickname}` : `${f.route} · ${localized(f.stopNameTc, f.stopName)}`;
             return `<option value="${escapeHtml(f.id)}" ${badgeCurrentVal === f.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
         }).join('')}
     `;
+    const wt = folder?.weatherTrigger || 'none';
+    const weatherOpts = ['none', 'any_rain', 'amber_rain', 'red_black_rain', 't1_plus', 't3_plus', 't8_plus', 'red_black_rain_or_t3', 'thunderstorm']
+        .map(k => `<option value="${k}" ${wt === k ? 'selected' : ''}>${escapeHtml(I18n.t(`scene.weather_${k}`))}</option>`).join('');
     
     const title = folder ? (isZh ? '編輯智能場景' : 'Edit Smart Scene') : (isZh ? '新增智能場景' : 'Add Smart Scene');
     
@@ -1418,6 +1538,21 @@ function openFolderEditor(folderId = null) {
                                 </select>
                                 <input type="time" id="customEndTime" style="display:none; margin-left: 10px;">
                             </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- HKO Weather & Default Walk Time -->
+                <div class="scene-rule-box">
+                    <div class="scene-grid-2">
+                        <div class="form-group" style="margin-bottom:0;">
+                            <label class="form-label">🌧 ${escapeHtml(I18n.t('scene.weather_title'))}</label>
+                            <select class="form-select" id="sceneWeatherTrigger">${weatherOpts}</select>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0;">
+                            <label class="form-label">🏃 ${escapeHtml(I18n.t('scene.default_walk'))}</label>
+                            <input type="number" class="form-input" id="sceneDefaultWalk" min="0" max="60" value="${Number(folder?.defaultWalkMinutes) > 0 ? escapeHtml(String(folder.defaultWalkMinutes)) : ''}" placeholder="0">
+                            <small class="form-help" style="display:block;margin-top:4px;">${escapeHtml(I18n.t('scene.default_walk_hint'))}</small>
                         </div>
                     </div>
                 </div>
@@ -1681,6 +1816,8 @@ async function saveNewFolder(name, color, timeslot, extras = {}) {
         priority: maxPriority + 1,
         networkRules: extras.networkRules || null,
         locationRule: extras.locationRule || null,
+        weatherTrigger: extras.weatherTrigger || 'none',
+        defaultWalkMinutes: Number(extras.defaultWalkMinutes) || 0,
         autoStealth: Boolean(extras.autoStealth),
         badgeMode: extras.badgeMode || 'soonest',
         badgeFavId: extras.badgeFavId || ''
@@ -1730,7 +1867,7 @@ async function updateFolder(id) {
     }
     
     const conflicts = checkTimeslotConflicts(timeslot, id);
-    if (conflicts.length > 0 && !extras.networkRules?.enabled && !extras.locationRule?.enabled) {
+    if (conflicts.length > 0 && !extras.networkRules?.enabled && !extras.locationRule?.enabled && (!extras.weatherTrigger || extras.weatherTrigger === 'none')) {
         let conflictMessage = '<div class="conflict-details">';
         conflicts.forEach(conflict => {
             conflictMessage += `<strong style="color: ${escapeHtml(conflict.folderColor)};">${escapeHtml(conflict.folderName)}</strong>`;
@@ -1766,6 +1903,8 @@ async function saveUpdatedFolder(id, name, color, timeslot, extras = {}) {
         folder.timeslot = timeslot;
         folder.networkRules = extras.networkRules || null;
         folder.locationRule = extras.locationRule || null;
+        folder.weatherTrigger = extras.weatherTrigger || 'none';
+        folder.defaultWalkMinutes = Number(extras.defaultWalkMinutes) || 0;
         folder.autoStealth = Boolean(extras.autoStealth);
         folder.badgeMode = extras.badgeMode || 'soonest';
         folder.badgeFavId = extras.badgeFavId || '';
@@ -1774,6 +1913,169 @@ async function saveUpdatedFolder(id, name, color, timeslot, extras = {}) {
         closeFolderEditor();
         chrome.runtime.sendMessage({ action: 'refreshFolders' }).catch(() => {});
     }
+}
+
+function openTemplatesModal() {
+    document.getElementById('templatesModal')?.remove();
+    const isZh = I18n.getLang() === 'zh-HK';
+    const templates = (typeof TransitData !== 'undefined' && TransitData.SCENE_TEMPLATES) ? TransitData.SCENE_TEMPLATES : [];
+    const cardsHtml = templates.map(tpl => `
+        <div class="template-card">
+            <div class="template-icon">${tpl.icon}</div>
+            <div class="template-info">
+                <div class="template-title">${escapeHtml(isZh ? tpl.title_tc : tpl.title_en)}</div>
+                <div class="template-desc">${escapeHtml(isZh ? tpl.desc_tc : tpl.desc_en)}</div>
+            </div>
+            <button type="button" class="btn-primary btn-xs apply-tpl-btn" data-tpl-id="${escapeHtml(tpl.id)}">${escapeHtml(I18n.t('scene.template_apply'))}</button>
+        </div>`).join('');
+
+    const modalHtml = `
+        <div id="templatesModal" class="modal" style="display: flex;">
+            <div class="modal-content" style="max-width: 580px;">
+                <div class="modal-header">
+                    <h3 class="modal-title">⚡ ${escapeHtml(I18n.t('scene.templates_title'))}</h3>
+                    <button class="close-btn" id="tplCloseBtn">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p style="font-size:13px;color:var(--text-secondary);margin-top:0;margin-bottom:14px;">${escapeHtml(I18n.t('scene.templates_desc'))}</p>
+                    <div class="template-list">${cardsHtml}</div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn-secondary" id="tplDoneBtn">${escapeHtml(I18n.t('options.cancel'))}</button>
+                </div>
+            </div>
+        </div>`;
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+    const modal = document.getElementById('templatesModal');
+    const close = () => modal.remove();
+    modal.querySelector('#tplCloseBtn').addEventListener('click', close);
+    modal.querySelector('#tplDoneBtn').addEventListener('click', close);
+    modal.addEventListener('click', e => { if (e.target === modal) close(); });
+
+    modal.querySelectorAll('.apply-tpl-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const tpl = templates.find(t => t.id === btn.dataset.tplId);
+            if (!tpl) return;
+            const created = tpl.build(isZh, state.detectedContext?.network || null);
+            let maxP = state.folders.length ? Math.max(...state.folders.map(f => f.priority || 0)) : 0;
+            for (const item of created) {
+                if (state.folders.some(f => f.name === item.name)) continue;
+                maxP++;
+                state.folders.push({
+                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    favoritesCount: 0,
+                    priority: maxP,
+                    ...item
+                });
+            }
+            await Storage.saveFolders(state.folders);
+            renderFoldersAndFavorites();
+            chrome.runtime.sendMessage({ action: 'refreshFolders' }).catch(() => {});
+            btn.textContent = I18n.t('scene.template_added');
+            btn.disabled = true;
+        });
+    });
+}
+
+function openRaceGroupsModal() {
+    document.getElementById('raceGroupsModal')?.remove();
+    const isZh = I18n.getLang() === 'zh-HK';
+
+    const renderModalBody = () => {
+        const groupsHtml = state.raceGroups.length
+            ? state.raceGroups.map(g => {
+                const folderName = g.folderId && g.folderId !== 'all'
+                    ? (state.folders.find(f => f.id === g.folderId)?.name || g.folderId)
+                    : I18n.t('home.all_favorites');
+                const routes = (g.favIds || []).map(id => state.favorites.find(f => f.id === id)?.route).filter(Boolean).join(' · ');
+                return `
+                    <div class="race-group-card">
+                        <div>
+                            <div style="font-weight:700;font-size:13.5px;">🏁 ${escapeHtml(g.name)}</div>
+                            <div style="font-size:12px;color:var(--text-secondary);">${escapeHtml(routes)} · ${escapeHtml(folderName)}</div>
+                        </div>
+                        <button type="button" class="btn-danger btn-xs del-race-btn" data-race-id="${escapeHtml(g.id)}">${escapeHtml(I18n.t('options.delete'))}</button>
+                    </div>`;
+            }).join('')
+            : `<p style="font-size:12.5px;color:var(--text-secondary);">${escapeHtml(I18n.t('race.empty'))}</p>`;
+
+        const sceneOpts = `<option value="all">${escapeHtml(I18n.t('home.all_favorites'))}</option>` +
+            state.folders.map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('');
+        const favChecks = state.favorites.map(f => {
+            const lbl = `${f.route} · ${f.nickname || favDisplayStop(f)}`;
+            return `<label class="race-fav-check"><input type="checkbox" value="${escapeHtml(f.id)}"><span>${escapeHtml(lbl)}</span></label>`;
+        }).join('');
+
+        return `
+            <p style="font-size:13px;color:var(--text-secondary);margin-top:0;margin-bottom:12px;">${escapeHtml(I18n.t('race.manage_desc'))}</p>
+            <div id="raceGroupsList" style="margin-bottom:14px;">${groupsHtml}</div>
+            <div class="scene-rule-box">
+                <div class="scene-grid-2">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label class="form-label">${escapeHtml(isZh ? '群組名稱' : 'Group Name')}</label>
+                        <input type="text" class="form-input" id="newRaceName" placeholder="${escapeHtml(I18n.t('race.name_ph'))}">
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label class="form-label">${escapeHtml(I18n.t('race.scene_bind'))}</label>
+                        <select class="form-select" id="newRaceScene">${sceneOpts}</select>
+                    </div>
+                </div>
+                <div class="form-group" style="margin-top:10px;margin-bottom:0;">
+                    <label class="form-label">${escapeHtml(I18n.t('race.select_favs'))}</label>
+                    <div class="race-fav-checks" id="newRaceFavs">${favChecks || `<span style="font-size:12px;color:var(--text-secondary);">${escapeHtml(I18n.t('home.no_favorites_all'))}</span>`}</div>
+                </div>
+                <div style="margin-top:12px;text-align:right;">
+                    <button type="button" class="btn-primary btn-xs" id="createRaceGroupBtn">${escapeHtml(I18n.t('race.create'))}</button>
+                </div>
+            </div>`;
+    };
+
+    const modalHtml = `
+        <div id="raceGroupsModal" class="modal" style="display: flex;">
+            <div class="modal-content" style="max-width: 580px;">
+                <div class="modal-header">
+                    <h3 class="modal-title">🏁 ${escapeHtml(I18n.t('race.manage_title'))}</h3>
+                    <button class="close-btn" id="raceCloseBtn">&times;</button>
+                </div>
+                <div class="modal-body" id="raceModalBody">${renderModalBody()}</div>
+                <div class="modal-footer">
+                    <button class="btn-secondary" id="raceDoneBtn">${escapeHtml(I18n.t('options.cancel'))}</button>
+                </div>
+            </div>
+        </div>`;
+    document.body.insertAdjacentHTML('beforeend', modalHtml);
+    const modal = document.getElementById('raceGroupsModal');
+    const close = () => modal.remove();
+    modal.querySelector('#raceCloseBtn').addEventListener('click', close);
+    modal.querySelector('#raceDoneBtn').addEventListener('click', close);
+    modal.addEventListener('click', e => { if (e.target === modal) close(); });
+
+    const bindInner = () => {
+        modal.querySelectorAll('.del-race-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                state.raceGroups = state.raceGroups.filter(g => g.id !== btn.dataset.raceId);
+                await Storage.saveRaceGroups(state.raceGroups);
+                modal.querySelector('#raceModalBody').innerHTML = renderModalBody();
+                bindInner();
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            });
+        });
+        modal.querySelector('#createRaceGroupBtn')?.addEventListener('click', async () => {
+            const name = modal.querySelector('#newRaceName').value.trim();
+            const folderId = modal.querySelector('#newRaceScene').value;
+            const favIds = Array.from(modal.querySelectorAll('#newRaceFavs input:checked')).map(cb => cb.value);
+            if (!name || favIds.length < 2) {
+                alert(I18n.t('race.select_favs'));
+                return;
+            }
+            state.raceGroups.push({ id: `race-${Date.now()}`, name, folderId, favIds });
+            await Storage.saveRaceGroups(state.raceGroups);
+            modal.querySelector('#raceModalBody').innerHTML = renderModalBody();
+            bindInner();
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+    };
+    bindInner();
 }
 
 async function deleteFolder(id) {

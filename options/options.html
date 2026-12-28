@@ -48,6 +48,8 @@
                 <div class="section-header">
                     <span class="section-title" data-i18n="options.smart_scenes">Smart Scenes & Favorites</span>
                     <div class="header-actions">
+                        <button id="sceneTemplatesBtn" class="btn-secondary" data-i18n="scene.templates_btn">Templates</button>
+                        <button id="manageRaceGroupsBtn" class="btn-secondary" data-i18n="race.btn">Race Groups</button>
                         <button id="manageFolderPriorityBtn" class="btn-secondary" data-i18n="options.priority_order">Priority Order</button>
                         <button id="addFolderBtn" class="btn-secondary" data-i18n="options.add_scene">Add Scene</button>
                         <button id="addFavouriteBtn" class="btn-primary" data-i18n="options.add_favourite">Add Favourite</button>
@@ -167,9 +169,62 @@
                     </div>
                     <div class="list-item">
                         <div class="list-content">
+                            <div class="list-title" data-i18n="settings.stealth_title">Disguise Title</div>
+                            <div class="list-subtitle" data-i18n="settings.stealth_title_desc">Custom header text in Stealth Mode</div>
+                        </div>
+                        <div class="list-trailing">
+                            <input type="text" class="form-input" id="setting-stealth-title" maxlength="24" style="width:150px;border-radius:9999px;padding:7px 14px;" data-i18n-placeholder="settings.stealth_title_ph" placeholder="Notes">
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.silent_alerts">Silent Alerts in Stealth</div>
+                            <div class="list-subtitle" data-i18n="settings.silent_alerts_desc">No toast popups during Share Screen; show badge dot</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-silent-alerts" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.leave_countdown">Leave-Now Countdown</div>
+                            <div class="list-subtitle" data-i18n="settings.leave_countdown_desc">Filter uncatchable buses using walk time</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-leave-cd" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.merge_joint">Merge Joint KMB+CTB</div>
+                            <div class="list-subtitle" data-i18n="settings.merge_joint_desc">Combine alternating KMB & CTB cross-harbour ETAs</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-merge-joint" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
+                            <div class="list-title" data-i18n="settings.weather_enabled">HKO Weather Alerts</div>
+                            <div class="list-subtitle" data-i18n="settings.weather_enabled_desc">Umbrella pill & rainstorm/typhoon auto-scenes</div>
+                        </div>
+                        <div class="list-trailing">
+                             <button class="toggle-btn active" id="setting-weather-enabled" type="button">
+                                <span class="toggle-slider"></span>
+                             </button>
+                        </div>
+                    </div>
+                    <div class="list-item">
+                        <div class="list-content">
                             <div class="list-title" data-i18n="options.version">Version</div>
                         </div>
-                        <div class="list-trailing">1.3.0</div>
+                        <div class="list-trailing">1.4.0</div>
                     </div>
                     <div class="list-item" id="clear-data-btn">
                         <div class="list-content">
@@ -237,8 +292,8 @@
             <section id="aboutTab" class="tab-pane">
                  <div class="section-group" style="text-align: center; padding: 40px;">
                     <h2 style="margin-bottom: 10px;"><svg class="icon icon-inline" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-bus"/></svg> EasyETA_HK</h2>
-                    <p style="color: var(--text-secondary); margin-bottom: 20px;">Version 1.2.0</p>
-                    <p data-i18n="about.description">A fast, privacy-focused Hong Kong bus tracker supporting KMB, CTB, GMB, and NLB.</p>
+                    <p style="color: var(--text-secondary); margin-bottom: 20px;">Version 1.4.0</p>
+                    <p data-i18n="about.description">A fast, privacy-focused Hong Kong transit tracker supporting KMB, CTB, GMB, NLB, MTR, and Light Rail.</p>
                 </div>
             </section>
         </main>
@@ -333,6 +388,8 @@
 
     <script src="../scripts/storage.js"></script>
     <script src="../scripts/i18n.js"></script>
+    <script src="../scripts/transit-data.js"></script>
+    <script src="../scripts/weather-engine.js"></script>
     <script src="../scripts/api.js"></script>
     <script src="../scripts/rule-engine.js"></script>
     <script src="../scripts/scene-engine.js"></script>

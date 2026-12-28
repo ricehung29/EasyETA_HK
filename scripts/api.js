@@ -14,7 +14,15 @@ const API = {
         kmb: 'https://data.etabus.gov.hk/v1/transport/kmb',
         ctb: 'https://rt.data.gov.hk/v2/transport/citybus',
         gmb: 'https://data.etagmb.gov.hk',
-        nlb: 'https://rt.data.gov.hk/v2/transport/nlb'
+        nlb: 'https://rt.data.gov.hk/v2/transport/nlb',
+        mtr: 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php',
+        lrt: 'https://rt.data.gov.hk/v1/transport/mtr/lrt/getSchedule'
+    },
+
+    _transitData() {
+        if (typeof TransitData !== 'undefined') return TransitData;
+        if (typeof globalThis !== 'undefined' && globalThis.TransitData) return globalThis.TransitData;
+        return null;
     },
 
     // In-memory cache for live API responses (15s window)
@@ -334,6 +342,23 @@ const API = {
         gmb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'gmb'));
         nlb.forEach(r => r.route && r.route.toUpperCase().includes(q) && add(r.route, 'nlb'));
 
+        const td = this._transitData();
+        if (td) {
+            const rawLower = String(query).trim().toLowerCase();
+            const isMtrQuery = q === 'MTR' || q.includes('港鐵') || q.includes('地鐵');
+            for (const line of td.MTR_LINES || []) {
+                const match = isMtrQuery ||
+                    line.code.toUpperCase().includes(q) ||
+                    line.name_en.toLowerCase().includes(rawLower) ||
+                    line.name_tc.includes(rawLower);
+                if (match) add(line.code, 'mtr');
+            }
+            const isLrtQuery = q === 'LRT' || q.includes('輕鐵');
+            if (isLrtQuery || (td.LRT_STATIONS || []).some(s => s.name_tc.includes(rawLower) || s.name_en.toLowerCase().includes(rawLower))) {
+                add('LRT', 'lrt');
+            }
+        }
+
         return [...hits.entries()]
             .map(([route, providers]) => ({ route, providers: [...providers] }))
             .sort((a, b) =>
@@ -341,6 +366,29 @@ const API = {
                 a.route.length - b.route.length ||
                 a.route.localeCompare(b.route)
             );
+    },
+
+    _buildMtrVariants(rn) {
+        const td = this._transitData();
+        if (!td) return [];
+        const line = td.getMtrLine(rn);
+        if (!line) return [];
+        return [
+            {
+                _provider: 'mtr', route: line.code, dir: 'UP', service_type: '1',
+                orig_tc: line.down_tc, orig_en: line.down_en,
+                dest_tc: line.up_tc, dest_en: line.up_en,
+                note_tc: line.name_tc, note_en: line.name_en,
+                color: line.color
+            },
+            {
+                _provider: 'mtr', route: line.code, dir: 'DOWN', service_type: '1',
+                orig_tc: line.up_tc, orig_en: line.up_en,
+                dest_tc: line.down_tc, dest_en: line.down_en,
+                note_tc: line.name_tc, note_en: line.name_en,
+                color: line.color
+            }
+        ];
     },
 
     _buildStaticVariants(rn, kmb, ctb, nlb) {
@@ -402,7 +450,18 @@ const API = {
             });
         }
 
-        return { kmbAndCtb, nlbVariants };
+        // MTR lines & Light Rail
+        const railVariants = this._buildMtrVariants(rn);
+        if (rn === 'LRT') {
+            railVariants.push({
+                _provider: 'lrt', route: 'LRT', dir: 'ALL', service_type: '1',
+                orig_tc: '屯門 / 元朗 / 天水圍', orig_en: 'Tuen Mun / Yuen Long / TSW',
+                dest_tc: '輕鐵實時班次', dest_en: 'Light Rail Live ETA',
+                note_tc: '選擇輕鐵車站', note_en: 'Pick LRT station'
+            });
+        }
+
+        return { kmbAndCtb, nlbVariants: [...nlbVariants, ...railVariants] };
     },
 
     _buildGmbVariants(region, entries) {
@@ -424,8 +483,13 @@ const API = {
 
     // Synchronous lookup from warm in-memory indices; uncached GMB regions are returned for async hydration.
     getInstantRouteVariants(routeCode) {
-        if (!this.areRoutesWarm()) return { variants: [], pendingGmbRegions: [] };
         const rn = String(routeCode || '').trim().toUpperCase();
+        const td = this._transitData();
+        if (td && (td.getMtrLine(rn) || rn === 'LRT')) {
+            const { nlbVariants } = this._buildStaticVariants(rn, [], [], []);
+            return { variants: nlbVariants, pendingGmbRegions: [] };
+        }
+        if (!this.areRoutesWarm()) return { variants: [], pendingGmbRegions: [] };
         const kmb = this._memo.get('kmbRoutes') || [];
         const ctb = this._memo.get('ctbRoutes') || [];
         const gmbIndex = this._memo.get('gmbIndex') || [];
@@ -454,6 +518,10 @@ const API = {
     // Every direction of a route code, from all operators that run it.
     async getRouteVariants(routeCode) {
         const rn = String(routeCode).toUpperCase();
+        const td = this._transitData();
+        if (td && (td.getMtrLine(rn) || rn === 'LRT')) {
+            return this._buildStaticVariants(rn, [], [], []).nlbVariants;
+        }
         const [kmb, ctb, gmbIndex, nlb] = await Promise.all([
             this.loadKmbRoutes(), this.loadCtbRoutes(), this.loadGmbIndex(), this.loadNlbRoutes()
         ]);
@@ -481,10 +549,35 @@ const API = {
     // ---------- stops on a route ----------
 
     async getRouteStops(variant) {
+        if (variant._provider === 'mtr') return this._mtrStops(variant);
+        if (variant._provider === 'lrt') return this._lrtStops();
         if (variant._provider === 'ctb') return this._ctbStops(variant);
         if (variant._provider === 'gmb') return this._gmbStops(variant);
         if (variant._provider === 'nlb') return this._nlbStops(variant);
         return this._kmbStops(variant);
+    },
+
+    _mtrStops(v) {
+        const td = this._transitData();
+        const line = td?.getMtrLine(v.route);
+        if (!line) return [];
+        const ordered = v.dir === 'DOWN' ? [...line.stations].reverse() : line.stations;
+        return ordered.map((s, i) => ({
+            seq: i + 1,
+            id: s.id,
+            name_tc: s.name_tc,
+            name_en: s.name_en
+        }));
+    },
+
+    _lrtStops() {
+        const td = this._transitData();
+        return (td?.LRT_STATIONS || []).map((s, i) => ({
+            seq: i + 1,
+            id: s.id,
+            name_tc: s.name_tc,
+            name_en: s.name_en
+        }));
     },
 
     async _kmbStops(v) {
@@ -596,8 +689,61 @@ const API = {
             minutes: f.minutes, time: f.time, status: f.status,
             remark_tc: row.rmk_tc || '', remark_en: row.rmk_en || '',
             dest_tc: row.dest_tc || '', dest_en: row.dest_en || '',
-            ts: row.eta ? new Date(row.eta).getTime() : Infinity
+            ts: row.eta ? new Date(row.eta).getTime() : Infinity,
+            isLast: this._isLastDepartureRemark(row.rmk_tc, row.rmk_en),
+            ...(row._op ? { _op: row._op } : {}),
+            ...(row.plat ? { plat: String(row.plat) } : {})
         };
+    },
+
+    _isLastDepartureRemark(rmkTc = '', rmkEn = '') {
+        const s = `${rmkTc || ''} ${rmkEn || ''}`.toLowerCase();
+        return s.includes('尾班') || s.includes('最後一班') || s.includes('last bus') || s.includes('last train') || s.includes('final dep');
+    },
+
+    // Annotate late-night tail departures (<=2 remaining buses after 22:00 HKT)
+    annotateLastBus(etas = [], now = new Date()) {
+        if (!Array.isArray(etas) || !etas.length) return [];
+        const hasExplicit = etas.some(e => e.isLast);
+        let hktHour = 12;
+        try {
+            const hStr = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', hour12: false }).format(now);
+            hktHour = Number(hStr) % 24;
+        } catch (_) {
+            hktHour = now.getHours();
+        }
+        const isLateNight = hktHour >= 22 || hktHour <= 1;
+        return etas.map((e, idx) => ({
+            ...e,
+            isLast: Boolean(e.isLast || (!hasExplicit && isLateNight && etas.length === 1 && idx === 0))
+        }));
+    },
+
+    // Detect traffic delay when the next scheduled bus's predicted arrival drifts later by >= 3 min
+    computeEtaDrift(prevSnapshot, currentEtas = [], nowTs = Date.now()) {
+        const curFirst = currentEtas?.[0];
+        if (!curFirst || !Number.isFinite(curFirst.ts)) return { driftMinutes: 0, delayed: false };
+        if (!prevSnapshot || !Number.isFinite(prevSnapshot.ts) || !Number.isFinite(prevSnapshot.capturedAt)) {
+            return { driftMinutes: 0, delayed: false };
+        }
+        const elapsedMs = nowTs - prevSnapshot.capturedAt;
+        // Only compare snapshots between 45 seconds and 10 minutes apart
+        if (elapsedMs < 45 * 1000 || elapsedMs > 10 * 60 * 1000) {
+            return { driftMinutes: 0, delayed: false };
+        }
+        const shiftMins = Math.round((curFirst.ts - prevSnapshot.ts) / 60000);
+        // Ignore jumps >= 20 mins (almost certainly the previous bus arrived and switched to the next departure)
+        if (shiftMins >= 3 && shiftMins < 20) {
+            return { driftMinutes: shiftMins, delayed: true };
+        }
+        return { driftMinutes: 0, delayed: false };
+    },
+
+    _normStopName(name = '') {
+        return String(name || '')
+            .toLowerCase()
+            .replace(/[\s,.\-()（）/]+/g, '')
+            .replace(/巴士總站|總站|站|b\.?t\.?|busterminus/g, '');
     },
 
     _sortEtas(list) {
@@ -694,14 +840,139 @@ const API = {
         return map;
     },
 
+    // Merge KMB & CTB ETAs on joint-operated routes (e.g. 101, 111, 112, 170, 905, 948, 960, 968)
+    async getJointStopRouteEtas(stopId, variant, stopSeq = null, options = {}) {
+        const primary = await this.getStopRouteEtas(stopId, variant, stopSeq, { ...options, mergeJoint: false });
+        const taggedPrimary = primary.map(e => ({ ...e, _op: variant._provider }));
+        const td = this._transitData();
+        const isJoint = (variant._provider === 'kmb' || variant._provider === 'ctb') &&
+            (td ? td.isJointKmbCtbRoute(variant.route) : false);
+        if (!isJoint) return this.annotateLastBus(taggedPrimary);
+
+        try {
+            const otherProv = variant._provider === 'kmb' ? 'ctb' : 'kmb';
+            const otherDir = variant._provider === 'kmb'
+                ? (variant.dir === 'I' ? 'inbound' : 'outbound')
+                : (variant.dir === 'inbound' ? 'I' : 'O');
+            const otherVariant = {
+                _provider: otherProv,
+                route: variant.route,
+                dir: otherDir,
+                service_type: '1',
+                service_types: ['1']
+            };
+
+            const [curStops, otherStops] = await Promise.all([
+                this.getRouteStops(variant).catch(() => []),
+                this.getRouteStops(otherVariant).catch(() => [])
+            ]);
+            const curStop = curStops.find(s => String(s.id) === String(stopId)) || curStops.find(s => Number(s.seq) === Number(stopSeq));
+            if (!curStop || !otherStops.length) return this.annotateLastBus(taggedPrimary);
+
+            const targetTc = this._normStopName(curStop.name_tc);
+            const targetEn = this._normStopName(curStop.name_en);
+            let match = otherStops.find(s =>
+                (targetTc && this._normStopName(s.name_tc) === targetTc) ||
+                (targetEn && this._normStopName(s.name_en) === targetEn)
+            );
+            if (!match && curStop.seq != null && otherStops.length === curStops.length) {
+                match = otherStops.find(s => Number(s.seq) === Number(curStop.seq));
+            }
+            if (!match) return this.annotateLastBus(taggedPrimary);
+
+            const otherEtas = await this.getStopRouteEtas(match.id, otherVariant, match.seq, {
+                forceRefresh: Boolean(options.forceRefresh),
+                signal: options.signal || null,
+                mergeJoint: false
+            });
+            if (!otherEtas.length) return this.annotateLastBus(taggedPrimary);
+
+            const merged = [...taggedPrimary, ...otherEtas.map(e => ({ ...e, _op: otherProv }))]
+                .sort((a, b) => a.ts - b.ts);
+            // Deduplicate identical-minute/timestamp duplicates
+            const dedup = [];
+            for (const item of merged) {
+                const prev = dedup[dedup.length - 1];
+                if (prev && prev._op === item._op && Math.abs(prev.ts - item.ts) < 25000) continue;
+                dedup.push(item);
+            }
+            return this.annotateLastBus(dedup.slice(0, 6));
+        } catch (_) {
+            return this.annotateLastBus(taggedPrimary);
+        }
+    },
+
     // ETAs for one stop on one route (favourites, expanded stop rows).
     async getStopRouteEtas(stopId, variant, stopSeq = null, options = {}) {
+        if (options.mergeJoint && (variant._provider === 'kmb' || variant._provider === 'ctb')) {
+            return this.getJointStopRouteEtas(stopId, variant, stopSeq, { ...options, mergeJoint: false });
+        }
         const signal = options.signal || null;
         const fetchOpts = {
             forceRefresh: Boolean(options.forceRefresh),
             ...(signal ? { signal } : {})
         };
         try {
+            if (variant._provider === 'mtr') {
+                const res = await this.rateLimitedFetch(
+                    `${this.baseUrls.mtr}?line=${encodeURIComponent(variant.route)}&sta=${encodeURIComponent(stopId)}&lang=TC`,
+                    fetchOpts
+                );
+                const key = `${String(variant.route).toUpperCase()}-${String(stopId).toUpperCase()}`;
+                const bucket = res?.data?.[key] || {};
+                const rows = Array.isArray(bucket[variant.dir]) ? bucket[variant.dir] : [];
+                const td = this._transitData();
+                const list = rows
+                    .filter(r => r.time && r.valid !== 'N')
+                    .map(r => {
+                        const destInfo = td ? td.getStationName(r.dest) : { tc: r.dest, en: r.dest };
+                        const iso = this._normalizeNlbTime(r.time);
+                        return this._eta({
+                            eta: iso,
+                            rmk_tc: r.plat ? `${r.plat}號月台` : '',
+                            rmk_en: r.plat ? `Plat ${r.plat}` : '',
+                            dest_tc: destInfo.tc,
+                            dest_en: destInfo.en,
+                            plat: r.plat || '',
+                            _op: 'mtr'
+                        });
+                    });
+                return this.annotateLastBus(this._fresh(list));
+            }
+            if (variant._provider === 'lrt') {
+                const res = await this.rateLimitedFetch(
+                    `${this.baseUrls.lrt}?station_id=${encodeURIComponent(stopId)}`,
+                    fetchOpts
+                );
+                const platforms = Array.isArray(res?.platform_list) ? res.platform_list : [];
+                const nowMs = Date.now();
+                const list = [];
+                for (const p of platforms) {
+                    const platId = p.platform_id || '';
+                    for (const r of (p.route_list || [])) {
+                        if (Number(r.stop) === 1) continue;
+                        const tStr = String(r.time_en || '').trim().toLowerCase();
+                        let mins = 0;
+                        if (tStr === 'arriving' || tStr === 'departing' || tStr === '-') mins = 0;
+                        else {
+                            const m = parseInt(tStr, 10);
+                            if (!Number.isFinite(m)) continue;
+                            mins = m;
+                        }
+                        const ts = nowMs + mins * 60000;
+                        list.push(this._eta({
+                            eta: new Date(ts).toISOString(),
+                            rmk_tc: `${r.route_no} · ${platId}號月台`,
+                            rmk_en: `${r.route_no} · Plat ${platId}`,
+                            dest_tc: r.dest_ch || '',
+                            dest_en: r.dest_en || '',
+                            plat: platId,
+                            _op: 'lrt'
+                        }));
+                    }
+                }
+                return this.annotateLastBus(this._fresh(list).slice(0, 6));
+            }
             if (variant._provider === 'ctb') {
                 const res = await this.rateLimitedFetch(`${this.baseUrls.ctb}/eta/ctb/${stopId}/${variant.route}`, fetchOpts);
                 const dirRows = (res?.data || []).filter(r => this._ctbDirMatches(r.dir, variant.dir) && r.eta);
