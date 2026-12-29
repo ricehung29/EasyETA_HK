@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy · EasyETA_HK</title>
+    <meta name="description" content="Privacy Policy for EasyETA_HK Chrome Extension — 100% local storage, zero tracking, zero ads.">
+    <link rel="icon" href="icons/icon48.png" type="image/png">
+    <style>
+        /* EasyETA_HK Design System Tokens */
+        :root {
+            --kmb: #FF4747;
+            --ctb: #E5B800;
+            --gmb: #17A64B;
+            --nlb: #00897B;
+            --mtr: #8B1D3B;
+
+            --primary-color: #0A66FF;
+            --primary-hover: #0052D6;
+            --primary-soft: rgba(10, 102, 255, 0.10);
+            --background-color: #F4F6FA;
+            --surface-color: #FFFFFF;
+            --surface-glass: rgba(255, 255, 255, 0.84);
+            --surface-alt: #EEF2F7;
+            --surface-hover: #E8EEF6;
+            --text-primary: #0F172A;
+            --text-secondary: #5B6475;
+            --text-tertiary: #8E97A8;
+            --separator-color: rgba(15, 23, 42, 0.08);
+            --success-color: #16A34A;
+            --success-soft: rgba(22, 163, 74, 0.12);
+
+            --radius-sm: 14px;
+            --radius-md: 18px;
+            --radius-lg: 22px;
+            --radius-xl: 26px;
+            --radius-pill: 9999px;
+
+            --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+            --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+
+            --font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang HK", "Noto Sans CJK HK", "Noto Sans TC", "Segoe UI", Roboto, sans-serif;
+            --transition: 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        body.dark-mode {
+            --background-color: #0B0E14;
+            --surface-color: #141923;
+            --surface-glass: rgba(20, 25, 35, 0.84);
+            --surface-alt: #1C2331;
+            --surface-hover: #232C3D;
+            --primary-color: #3B82F6;
+            --primary-hover: #2563EB;
+            --primary-soft: rgba(59, 130, 246, 0.16);
+            --text-primary: #F1F5F9;
+            --text-secondary: #94A3B8;
+            --text-tertiary: #64748B;
+            --separator-color: rgba(255, 255, 255, 0.08);
+            --success-soft: rgba(34, 197, 94, 0.16);
+            --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.36);
+            --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.48);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        body {
+            font-family: var(--font-family);
+            background: var(--background-color);
+            color: var(--text-primary);
+            line-height: 1.65;
+            font-size: 14.5px;
+            min-height: 100vh;
+            transition: background var(--transition), color var(--transition);
+        }
+
+        .container {
+            max-width: 860px;
+            margin: 0 auto;
+            padding: 20px 20px 44px;
+        }
+
+        /* Header */
+        .header {
+            position: sticky;
+            top: 14px;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 20px;
+            margin-bottom: 22px;
+            background: var(--surface-glass);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-sm);
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            text-decoration: none;
+            color: var(--text-primary);
+        }
+
+        .brand-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 9px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .brand-title {
+            font-size: 18px;
+            font-weight: 800;
+            letter-spacing: -0.4px;
+        }
+
+        .hk-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: var(--radius-pill);
+            background: rgba(255, 71, 71, 0.12);
+            color: var(--kmb);
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+        }
+
+        .header-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .pill-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 14px;
+            border-radius: var(--radius-pill);
+            border: 1px solid var(--separator-color);
+            background: var(--surface-alt);
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background var(--transition), transform var(--transition), border-color var(--transition);
+        }
+
+        .pill-btn:hover {
+            background: var(--surface-hover);
+        }
+
+        .pill-btn:active {
+            transform: scale(0.97);
+        }
+
+        .lang-switch {
+            display: inline-flex;
+            padding: 3px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+        }
+
+        .lang-btn {
+            padding: 5px 12px;
+            border: none;
+            border-radius: var(--radius-pill);
+            background: transparent;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all var(--transition);
+        }
+
+        .lang-btn.active {
+            background: var(--surface-color);
+            color: var(--primary-color);
+            box-shadow: var(--shadow-sm);
+        }
+
+        /* Hero Card */
+        .hero {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            padding: 30px 28px;
+            margin-bottom: 18px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .hero-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            margin-bottom: 14px;
+            border-radius: var(--radius-pill);
+            background: var(--success-soft);
+            color: var(--success-color);
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .hero h1 {
+            font-size: 28px;
+            font-weight: 800;
+            letter-spacing: -0.6px;
+            line-height: 1.25;
+            margin-bottom: 10px;
+        }
+
+        .hero p {
+            color: var(--text-secondary);
+            font-size: 15px;
+            max-width: 68ch;
+        }
+
+        .meta-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 18px;
+        }
+
+        .meta-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+
+        /* Highlights Grid */
+        .summary-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .summary-card {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-lg);
+            padding: 18px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .summary-card .kicker {
+            font-size: 11.5px;
+            font-weight: 700;
+            color: var(--primary-color);
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            margin-bottom: 6px;
+        }
+
+        .summary-card .val {
+            font-size: 15px;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .summary-card .desc {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+            line-height: 1.45;
+        }
+
+        /* Section Cards */
+        .card {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-lg);
+            padding: 24px 26px;
+            margin-bottom: 14px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .card h2 {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 17px;
+            font-weight: 700;
+            letter-spacing: -0.2px;
+            margin-bottom: 12px;
+        }
+
+        .section-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 26px;
+            height: 26px;
+            border-radius: 10px;
+            background: var(--primary-soft);
+            color: var(--primary-color);
+            font-size: 12.5px;
+            font-weight: 800;
+            flex-shrink: 0;
+        }
+
+        .card p {
+            color: var(--text-secondary);
+            margin-bottom: 10px;
+        }
+
+        .card p:last-child {
+            margin-bottom: 0;
+        }
+
+        .card ul {
+            padding-left: 20px;
+            color: var(--text-secondary);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .card li strong {
+            color: var(--text-primary);
+            font-weight: 600;
+        }
+
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 12.5px;
+            padding: 2px 7px;
+            border-radius: 8px;
+            background: var(--surface-alt);
+            color: var(--primary-color);
+        }
+
+        .table-wrap {
+            overflow-x: auto;
+            margin-top: 12px;
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-md);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13.5px;
+        }
+
+        th, td {
+            text-align: left;
+            padding: 11px 14px;
+            border-bottom: 1px solid var(--separator-color);
+            vertical-align: top;
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        th {
+            background: var(--surface-alt);
+            color: var(--text-primary);
+            font-weight: 700;
+            font-size: 12.5px;
+        }
+
+        td {
+            color: var(--text-secondary);
+        }
+
+        a.inline-link {
+            color: var(--primary-color);
+            text-decoration: none;
+            font-weight: 600;
+        }
+
+        a.inline-link:hover {
+            text-decoration: underline;
+        }
+
+        /* Language visibility */
+        body[data-lang="zh"] .lang-en { display: none !important; }
+        body[data-lang="en"] .lang-zh { display: none !important; }
+
+        /* Footer */
+        .footer {
+            margin-top: 28px;
+            padding: 20px 24px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm);
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+
+        .footer-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+
+        .footer-links {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .footer-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 13px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+            color: var(--text-primary);
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 600;
+            transition: background var(--transition), border-color var(--transition), color var(--transition);
+        }
+
+        .footer-link:hover {
+            background: var(--primary-soft);
+            border-color: rgba(10, 102, 255, 0.28);
+            color: var(--primary-color);
+        }
+
+        @media (max-width: 680px) {
+            .summary-grid { grid-template-columns: 1fr; }
+            .hero { padding: 22px 20px; }
+            .hero h1 { font-size: 23px; }
+            .card { padding: 20px 18px; }
+            .header { flex-wrap: wrap; }
+        }
+    </style>
+</head>
+<body data-lang="zh">
+    <div class="container">
+        <!-- Sticky Glass Header -->
+        <header class="header">
+            <a class="brand" href="https://github.com/ricehung29/EasyETA_HK" target="_blank" rel="noopener noreferrer">
+                <img class="brand-icon" src="icons/icon48.png" alt="EasyETA_HK" onerror="this.style.display='none'">
+                <span class="brand-title">EasyETA</span>
+                <span class="hk-badge">HK</span>
+            </a>
+            <div class="header-controls">
+                <div class="lang-switch" role="group" aria-label="Language switch">
+                    <button type="button" class="lang-btn active" data-set-lang="zh">繁體中文</button>
+                    <button type="button" class="lang-btn" data-set-lang="en">English</button>
+                </div>
+                <button type="button" class="pill-btn" id="themeToggle" aria-label="Toggle dark mode">
+                    <span id="themeIcon">🌙</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Hero -->
+        <section class="hero">
+            <div class="hero-badge">
+                <span class="lang-zh">● 100% 本地私隱優先 · 無自家伺服器</span>
+                <span class="lang-en">● 100% Local-First · No Developer Servers</span>
+            </div>
+            <h1 class="lang-zh">EasyETA_HK 隱私權政策</h1>
+            <h1 class="lang-en">EasyETA_HK Privacy Policy</h1>
+            <p class="lang-zh">
+                EasyETA_HK 係一個免費開源嘅香港實時交通 Chrome 擴充功能。我哋重視你嘅私隱——所有收藏路線、智能場景、扮工模式設定同筆記內容都只會儲存喺你嘅瀏覽器本地，絕無廣告、絕無追蹤、亦唔會將資料傳送去任何自家伺服器。
+            </p>
+            <p class="lang-en">
+                EasyETA_HK is a free, open-source Hong Kong real-time transit Chrome extension. Your privacy comes first — all saved routes, Smart Scenes, Stealth/Work Mode settings, and notes stay locally inside your browser. There are no ads, no analytics, and no developer-operated backend servers.
+            </p>
+            <div class="meta-row">
+                <span class="meta-pill"><span class="lang-zh">適用版本：v1.4.0</span><span class="lang-en">Applies to: v1.4.0</span></span>
+                <span class="meta-pill"><span class="lang-zh">最後更新：2026 年 12 月 29 日</span><span class="lang-en">Last updated: December 29, 2026</span></span>
+                <span class="meta-pill"><span class="lang-zh">平台：Google Chrome (Manifest V3)</span><span class="lang-en">Platform: Google Chrome (Manifest V3)</span></span>
+            </div>
+        </section>
+
+        <!-- Summary Highlights -->
+        <section class="summary-grid">
+            <div class="summary-card">
+                <div class="kicker"><span class="lang-zh">資料收集</span><span class="lang-en">Collection</span></div>
+                <div class="val"><span class="lang-zh">零追蹤 · 零廣告</span><span class="lang-en">Zero Tracking & Ads</span></div>
+                <div class="desc"><span class="lang-zh">唔會建立帳號、唔會收集姓名、電郵或瀏覽紀錄。</span><span class="lang-en">No accounts, no names, no emails, and no browsing history collected.</span></div>
+            </div>
+            <div class="summary-card">
+                <div class="kicker"><span class="lang-zh">儲存方式</span><span class="lang-en">Storage</span></div>
+                <div class="val"><span class="lang-zh">只存於你的裝置</span><span class="lang-en">On-Device Only</span></div>
+                <div class="desc"><span class="lang-zh">透過 Chrome 本地儲存空間保存最愛、場景與設定。</span><span class="lang-en">Favorites, scenes, and preferences stay in Chrome storage.</span></div>
+            </div>
+            <div class="summary-card">
+                <div class="kicker"><span class="lang-zh">資料來源</span><span class="lang-en">Open Data</span></div>
+                <div class="val"><span class="lang-zh">直連官方免費 API</span><span class="lang-en">Official Public APIs</span></div>
+                <div class="desc"><span class="lang-zh">直接查詢香港政府開放數據及香港天文台 API。</span><span class="lang-en">Direct calls to Hong Kong Open Data & Observatory APIs.</span></div>
+            </div>
+        </section>
+
+        <!-- 1. Local Data -->
+        <section class="card">
+            <h2>
+                <span class="section-num">1</span>
+                <span class="lang-zh">儲存於本地瀏覽器嘅資料</span>
+                <span class="lang-en">Data Stored Locally in Your Browser</span>
+            </h2>
+            <p class="lang-zh">擴充功能使用 <code>chrome.storage.local</code> 及 <code>chrome.storage.sync</code>（用於同步主題、語言、自動更新與扮工模式開關）保存以下你自行設定嘅內容：</p>
+            <p class="lang-en">The extension uses <code>chrome.storage.local</code> and <code>chrome.storage.sync</code> (to sync theme, language, auto-refresh, and Stealth Mode preference across your signed-in Chrome profile) to store:</p>
+            <ul class="lang-zh">
+                <li><strong>我的最愛與比較群組：</strong>你收藏嘅路線、車站、自訂別名、步行時間及轉乘設定。</li>
+                <li><strong>智能場景與通知規則：</strong>時間表、自訂 IP／網段／ISP 規則、香港地區位置圍欄及到站提醒設定。</li>
+                <li><strong>扮工模式筆記：</strong>你喺扮工模式便條框輸入嘅文字（純本地儲存，唔會上傳）。</li>
+                <li><strong>交通與天氣快取：</strong>為加快搜尋速度而暫存嘅官方路線表、站點資料及天文台天氣資訊。</li>
+            </ul>
+            <ul class="lang-en">
+                <li><strong>Favorites & Comparison Groups:</strong> Saved routes, stops, nicknames, walk-time buffers, and transfer links.</li>
+                <li><strong>Smart Scenes & Notification Rules:</strong> Schedules, user-defined IP/subnet/ISP rules, district geofences, and ETA alert thresholds.</li>
+                <li><strong>Stealth Mode Memo:</strong> Optional scratchpad notes typed inside Stealth Mode (kept strictly on-device).</li>
+                <li><strong>Cached Reference Data:</strong> Official route lists, stop names, and HKO weather summaries cached for faster loading.</li>
+            </ul>
+        </section>
+
+        <!-- 2. Location & Network -->
+        <section class="card">
+            <h2>
+                <span class="section-num">2</span>
+                <span class="lang-zh">位置與網絡資訊（可選功能）</span>
+                <span class="lang-en">Location & Network Information (Optional)</span>
+            </h2>
+            <p class="lang-zh">為了支援「智能場景自動切換」（例如喺公司自動轉去放工路線），擴充功能提供以下<strong>可選</strong>嘅本地偵測功能。即使啟用，有關資料只會留喺你嘅瀏覽器本地作比對用途，<strong>絕不會上傳至任何自家伺服器或轉售予第三方</strong>：</p>
+            <p class="lang-en">To power optional Smart Scene auto-switching (for example, showing homebound routes when you are at the office), the extension may access the following strictly for local matching. This data is <strong>never uploaded to any developer server or sold to third parties</strong>:</p>
+            <ul class="lang-zh">
+                <li><strong>GPS／位置圍欄（<code>geolocation</code>）：</strong>只會喺你啟用場景位置圍欄或手動按「更新位置」時讀取裝置座標，並於本地計算與目標地區嘅距離。</li>
+                <li><strong>公開 IP／網段／ISP 查詢：</strong>由於 Chrome 唔會向擴充功能提供 Wi-Fi SSID 名稱，只有當你啟用網絡自動切換或按下「偵測網絡」時，擴充功能先會直接查詢 <code>ipwho.is</code> 或 <code>api.ipify.org</code>，並只於本地比對網段。</li>
+            </ul>
+            <ul class="lang-en">
+                <li><strong>GPS / Location Geofences (<code>geolocation</code>):</strong> Accessed only when you enable a location rule on a Smart Scene or click "Update Location". Coordinates are compared locally against your chosen radius.</li>
+                <li><strong>Public IP / Subnet / ISP Lookup:</strong> Because Chrome does not expose Wi-Fi SSID names to extensions, <code>ipwho.is</code> or <code>api.ipify.org</code> is queried only when network-based Smart Scenes are enabled or when you click "Detect Network".</li>
+            </ul>
+        </section>
+
+        <!-- 3. Third-Party APIs -->
+        <section class="card">
+            <h2>
+                <span class="section-num">3</span>
+                <span class="lang-zh">直接連接嘅外部公開 API</span>
+                <span class="lang-en">Third-Party Public APIs Contacted Directly</span>
+            </h2>
+            <p class="lang-zh">EasyETA_HK 唔經任何中間代理伺服器，只會直接向以下公開服務發送必要查詢：</p>
+            <p class="lang-en">EasyETA_HK has no proxy backend and connects directly only to the following public services:</p>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Service / Host</th>
+                            <th><span class="lang-zh">用途</span><span class="lang-en">Purpose</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>data.etabus.gov.hk</code></td>
+                            <td><span class="lang-zh">九巴（KMB）路線、站點及實時到站時間</span><span class="lang-en">KMB routes, stops, and real-time ETAs</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>data.etagmb.gov.hk</code></td>
+                            <td><span class="lang-zh">專線小巴（GMB）路線、站點及實時到站時間</span><span class="lang-en">Green Minibus (GMB) routes, stops, and ETAs</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>rt.data.gov.hk</code></td>
+                            <td><span class="lang-zh">城巴（CTB）、嶼巴（NLB）、港鐵（MTR）及輕鐵實時到站時間</span><span class="lang-en">CTB, NLB, MTR Next Train, and Light Rail ETAs</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>data.weather.gov.hk</code></td>
+                            <td><span class="lang-zh">香港天文台警告信號及降雨資訊（帶遮提示及惡劣天氣場景）</span><span class="lang-en">Hong Kong Observatory warnings & rainfall data</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>ipwho.is</code> / <code>api.ipify.org</code></td>
+                            <td><span class="lang-zh">可選：僅於啟用網絡智能場景時讀取公開 IP 及 ISP</span><span class="lang-en">Optional: public IP & ISP lookup for network scenes</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- 4. Permissions -->
+        <section class="card">
+            <h2>
+                <span class="section-num">4</span>
+                <span class="lang-zh">瀏覽器權限說明</span>
+                <span class="lang-en">Chrome Permissions Explained</span>
+            </h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Permission</th>
+                            <th><span class="lang-zh">用途</span><span class="lang-en">Why it is needed</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>storage</code></td>
+                            <td><span class="lang-zh">於本地儲存最愛、場景、比較群組、筆記及快取資料</span><span class="lang-en">Store favorites, scenes, comparison groups, notes, and caches locally</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>alarms</code></td>
+                            <td><span class="lang-zh">每分鐘於背景檢查到站提醒規則及更新圖示倒數</span><span class="lang-en">Run 1-minute background checks for alert rules and badge countdowns</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>notifications</code></td>
+                            <td><span class="lang-zh">發送你設定嘅到站提醒（扮工模式下會自動靜默）</span><span class="lang-en">Show user-configured arrival alerts (silenced in Stealth Mode)</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>sidePanel</code></td>
+                            <td><span class="lang-zh">支援將 EasyETA_HK 固定喺 Chrome 側邊欄使用</span><span class="lang-en">Allow pinning the transit tracker inside Chrome's Side Panel</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>geolocation</code></td>
+                            <td><span class="lang-zh">可選：用作香港地區位置圍欄自動切換場景</span><span class="lang-en">Optional: local geofence matching for Smart Scenes</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>omnibox</code> (<code>eta</code>)</td>
+                            <td><span class="lang-zh">讓你於網址列輸入 <code>eta</code> 快速查詢目前場景班次</span><span class="lang-en">Type <code>eta</code> in the address bar to quickly check active-scene ETAs</span></td>
+                        </tr>
+                        <tr>
+                            <td><code>content_scripts</code></td>
+                            <td><span class="lang-zh">僅用於在網頁右下角顯示可選嘅 Shadow DOM 浮動提示條（預設關閉，可暫時隱藏）；絕不讀取或修改網頁內容、表單或瀏覽紀錄</span><span class="lang-en">Renders only an optional Shadow DOM floating ETA pill (off by default); never reads, modifies, or transmits webpage content or history</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- 5. Control & Deletion -->
+        <section class="card">
+            <h2>
+                <span class="section-num">5</span>
+                <span class="lang-zh">資料控制、匯出與刪除</span>
+                <span class="lang-en">Data Control, Export & Deletion</span>
+            </h2>
+            <p class="lang-zh">你擁有自己所有資料嘅完全控制權。你可以隨時喺「設定 → 數據」分頁將最愛與設定匯出成 JSON 備份，或者按「重設所有數據」／「清除全部」即時刪除全部本地資料；移除擴充功能亦會自動清除 Chrome 儲存空間內嘅相關資料。</p>
+            <p class="lang-en">You have complete control over your data. At any time, you can export a JSON backup from <strong>Settings → Data</strong>, or delete everything locally using <strong>Reset All Data</strong> / <strong>Clear Everything</strong>. Uninstalling the extension also automatically removes its local storage from Chrome.</p>
+        </section>
+
+        <!-- 6. Limited Use -->
+        <section class="card">
+            <h2>
+                <span class="section-num">6</span>
+                <span class="lang-zh">資料使用承諾與政策遵守</span>
+                <span class="lang-en">Limited Use & Policy Compliance</span>
+            </h2>
+            <p class="lang-zh">EasyETA_HK 嚴格遵守《Chrome 線上應用程式商店 Developer Program 政策》之有限使用要求：</p>
+            <p class="lang-en">EasyETA_HK complies with the Chrome Web Store Developer Program Policies, including Limited Use requirements:</p>
+            <ul class="lang-zh">
+                <li>除為提供擴充功能核心交通查詢功能外，我哋不會將任何資料販售或轉移給第三方。</li>
+                <li>我哋不會基於與單一用途無關之目的使用或轉移資料。</li>
+                <li>我哋不會將資料用於信用評級、貸款評估或個人化廣告。</li>
+            </ul>
+            <ul class="lang-en">
+                <li>User data is never sold or transferred to third parties except as necessary to provide the core transit lookup feature.</li>
+                <li>User data is never used or transferred for purposes unrelated to the extension's single purpose.</li>
+                <li>User data is never used to determine creditworthiness or for lending or advertising purposes.</li>
+            </ul>
+        </section>
+
+        <!-- 7. Contact -->
+        <section class="card">
+            <h2>
+                <span class="section-num">7</span>
+                <span class="lang-zh">聯絡與政策更新</span>
+                <span class="lang-en">Updates & Contact</span>
+            </h2>
+            <p class="lang-zh">如本隱私權政策日後有更新，我們會在此頁面更新「最後更新」日期。如有任何疑問或私隱相關查詢，歡迎透過 GitHub Repository 聯絡作者：</p>
+            <p class="lang-en">If this Privacy Policy changes, the "Last updated" date above will be revised. For questions, feedback, or privacy inquiries, please reach out via GitHub:</p>
+            <p>
+                <a class="inline-link" href="https://github.com/ricehung29/EasyETA_HK/issues" target="_blank" rel="noopener noreferrer">github.com/ricehung29/EasyETA_HK/issues</a>
+            </p>
+        </section>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div class="footer-left">
+                <span>© Rice Hung 2026</span>
+                <span style="color: var(--text-tertiary); font-weight: 400;">· EasyETA_HK</span>
+            </div>
+            <div class="footer-links">
+                <a class="footer-link" href="https://github.com/ricehung29" target="_blank" rel="noopener noreferrer">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+                    </svg>
+                    GitHub · ricehung29
+                </a>
+                <a class="footer-link" href="https://github.com/ricehung29/EasyETA_HK" target="_blank" rel="noopener noreferrer">
+                    EasyETA_HK Repo
+                </a>
+            </div>
+        </footer>
+    </div>
+
+    <script>
+        (function () {
+            const body = document.body;
+            const themeBtn = document.getElementById('themeToggle');
+            const themeIcon = document.getElementById('themeIcon');
+
+            function setTheme(dark) {
+                body.classList.toggle('dark-mode', dark);
+                themeIcon.textContent = dark ? '☀️' : '🌙';
+            }
+
+            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            setTheme(prefersDark);
+
+            themeBtn.addEventListener('click', function () {
+                setTheme(!body.classList.contains('dark-mode'));
+            });
+
+            document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    const lang = btn.dataset.setLang;
+                    body.setAttribute('data-lang', lang);
+                    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-HK';
+                    document.querySelectorAll('[data-set-lang]').forEach(function (b) {
+                        b.classList.toggle('active', b === btn);
+                    });
+                });
+            });
+        })();
+    </script>
+</body>
+</html>
