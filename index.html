@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EasyETA_HK — 香港實時巴士港鐵助手</title>
+    <meta name="description" content="EasyETA_HK is a fast, privacy-first Chrome extension for Hong Kong real-time bus, minibus, MTR, and Light Rail ETAs with Smart Context Scenes and Stealth Mode (扮工模式).">
+    <link rel="icon" href="icons/icon48.png" type="image/png">
+    <style>
+        /* EasyETA_HK Design System Tokens */
+        :root {
+            --kmb: #FF4747;
+            --ctb: #E5B800;
+            --gmb: #17A64B;
+            --nlb: #00897B;
+            --mtr: #8B1D3B;
+            --lrt: #D97706;
+
+            --primary-color: #0A66FF;
+            --primary-hover: #0052D6;
+            --primary-soft: rgba(10, 102, 255, 0.10);
+            --background-color: #F4F6FA;
+            --surface-color: #FFFFFF;
+            --surface-glass: rgba(255, 255, 255, 0.84);
+            --surface-alt: #EEF2F7;
+            --surface-hover: #E8EEF6;
+            --text-primary: #0F172A;
+            --text-secondary: #5B6475;
+            --text-tertiary: #8E97A8;
+            --separator-color: rgba(15, 23, 42, 0.08);
+            --success-color: #16A34A;
+            --success-soft: rgba(22, 163, 74, 0.12);
+
+            --radius-sm: 14px;
+            --radius-md: 18px;
+            --radius-lg: 22px;
+            --radius-xl: 26px;
+            --radius-pill: 9999px;
+
+            --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+            --shadow-md: 0 12px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+            --shadow-lg: 0 24px 54px rgba(15, 23, 42, 0.14);
+
+            --font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang HK", "Noto Sans CJK HK", "Noto Sans TC", "Segoe UI", Roboto, sans-serif;
+            --transition: 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        body.dark-mode {
+            --background-color: #0B0E14;
+            --surface-color: #141923;
+            --surface-glass: rgba(20, 25, 35, 0.84);
+            --surface-alt: #1C2331;
+            --surface-hover: #232C3D;
+            --primary-color: #3B82F6;
+            --primary-hover: #2563EB;
+            --primary-soft: rgba(59, 130, 246, 0.16);
+            --text-primary: #F1F5F9;
+            --text-secondary: #94A3B8;
+            --text-tertiary: #64748B;
+            --separator-color: rgba(255, 255, 255, 0.08);
+            --success-soft: rgba(34, 197, 94, 0.16);
+            --shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.36);
+            --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.48);
+            --shadow-lg: 0 26px 60px rgba(0, 0, 0, 0.62);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        body {
+            font-family: var(--font-family);
+            background: var(--background-color);
+            color: var(--text-primary);
+            line-height: 1.6;
+            font-size: 14.5px;
+            min-height: 100vh;
+            transition: background var(--transition), color var(--transition);
+        }
+
+        .container {
+            max-width: 1040px;
+            margin: 0 auto;
+            padding: 20px 20px 44px;
+        }
+
+        /* Header */
+        .header {
+            position: sticky;
+            top: 14px;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 20px;
+            margin-bottom: 24px;
+            background: var(--surface-glass);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow-sm);
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            text-decoration: none;
+            color: var(--text-primary);
+        }
+
+        .brand-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 9px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .brand-title {
+            font-size: 18px;
+            font-weight: 800;
+            letter-spacing: -0.4px;
+        }
+
+        .hk-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: var(--radius-pill);
+            background: rgba(255, 71, 71, 0.12);
+            color: var(--kmb);
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.4px;
+        }
+
+        .header-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .nav-link {
+            padding: 6px 12px;
+            border-radius: var(--radius-pill);
+            color: var(--text-secondary);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+            transition: background var(--transition), color var(--transition);
+        }
+
+        .nav-link:hover {
+            background: var(--surface-alt);
+            color: var(--text-primary);
+        }
+
+        .pill-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 7px 13px;
+            border-radius: var(--radius-pill);
+            border: 1px solid var(--separator-color);
+            background: var(--surface-alt);
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background var(--transition), transform var(--transition);
+        }
+
+        .pill-btn:hover { background: var(--surface-hover); }
+        .pill-btn:active { transform: scale(0.97); }
+
+        .lang-switch {
+            display: inline-flex;
+            padding: 3px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+        }
+
+        .lang-btn {
+            padding: 5px 12px;
+            border: none;
+            border-radius: var(--radius-pill);
+            background: transparent;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all var(--transition);
+        }
+
+        .lang-btn.active {
+            background: var(--surface-color);
+            color: var(--primary-color);
+            box-shadow: var(--shadow-sm);
+        }
+
+        /* Hero */
+        .hero {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            padding: 44px 40px 38px;
+            margin-bottom: 22px;
+            box-shadow: var(--shadow-sm);
+            text-align: center;
+        }
+
+        .hero-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 14px;
+            margin-bottom: 18px;
+            border-radius: var(--radius-pill);
+            background: var(--primary-soft);
+            color: var(--primary-color);
+            font-size: 12.5px;
+            font-weight: 700;
+        }
+
+        .hero h1 {
+            font-size: 40px;
+            font-weight: 800;
+            letter-spacing: -1px;
+            line-height: 1.16;
+            margin-bottom: 16px;
+        }
+
+        .hero p {
+            max-width: 640px;
+            margin: 0 auto 24px;
+            color: var(--text-secondary);
+            font-size: 16px;
+            line-height: 1.65;
+        }
+
+        .cta-row {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 24px;
+        }
+
+        .btn-primary, .btn-secondary {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 12px 22px;
+            border-radius: var(--radius-pill);
+            font-family: inherit;
+            font-size: 14px;
+            font-weight: 700;
+            text-decoration: none;
+            transition: transform var(--transition), background var(--transition), border-color var(--transition);
+        }
+
+        .btn-primary {
+            background: var(--primary-color);
+            color: #FFFFFF;
+            box-shadow: 0 8px 20px rgba(10, 102, 255, 0.28);
+        }
+
+        .btn-primary:hover {
+            background: var(--primary-hover);
+            transform: translateY(-1px);
+        }
+
+        .btn-secondary {
+            background: var(--surface-alt);
+            color: var(--text-primary);
+            border: 1px solid var(--separator-color);
+        }
+
+        .btn-secondary:hover {
+            background: var(--surface-hover);
+            transform: translateY(-1px);
+        }
+
+        .op-strip {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .op-chip {
+            padding: 4px 12px;
+            border-radius: var(--radius-pill);
+            font-size: 11.5px;
+            font-weight: 700;
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+            color: var(--text-secondary);
+        }
+
+        .op-chip.kmb { color: var(--kmb); }
+        .op-chip.ctb { color: #B48A00; }
+        body.dark-mode .op-chip.ctb { color: #FFD33D; }
+        .op-chip.gmb { color: var(--gmb); }
+        .op-chip.nlb { color: var(--nlb); }
+        .op-chip.mtr { color: var(--mtr); }
+        body.dark-mode .op-chip.mtr { color: #FB7185; }
+        .op-chip.lrt { color: var(--lrt); }
+
+        /* Preview Showcase */
+        .showcase {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 18px;
+            margin-bottom: 22px;
+        }
+
+        .shot-card {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            padding: 16px;
+            box-shadow: var(--shadow-sm);
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            transition: transform var(--transition), box-shadow var(--transition);
+        }
+
+        .shot-card:hover {
+            transform: translateY(-3px);
+            box-shadow: var(--shadow-md);
+        }
+
+        .shot-frame {
+            border-radius: 18px;
+            overflow: hidden;
+            border: 1px solid var(--separator-color);
+            box-shadow: var(--shadow-sm);
+            background: var(--surface-alt);
+        }
+
+        .shot-frame img {
+            display: block;
+            width: 100%;
+            height: auto;
+        }
+
+        .shot-caption {
+            text-align: center;
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text-primary);
+        }
+
+        .shot-sub {
+            text-align: center;
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-top: -8px;
+        }
+
+        /* Section Title */
+        .section-heading {
+            font-size: 22px;
+            font-weight: 800;
+            letter-spacing: -0.4px;
+            margin: 28px 0 14px;
+            padding-left: 4px;
+        }
+
+        /* Features Grid */
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 14px;
+            margin-bottom: 22px;
+        }
+
+        .feature-card {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-lg);
+            padding: 22px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .feature-icon {
+            width: 42px;
+            height: 42px;
+            border-radius: 14px;
+            background: var(--primary-soft);
+            display: grid;
+            place-items: center;
+            font-size: 20px;
+            margin-bottom: 12px;
+        }
+
+        .feature-card h3 {
+            font-size: 15.5px;
+            font-weight: 700;
+            margin-bottom: 6px;
+        }
+
+        .feature-card p {
+            font-size: 13px;
+            color: var(--text-secondary);
+            line-height: 1.55;
+        }
+
+        /* Quick Start */
+        .steps-card {
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-xl);
+            padding: 26px 28px;
+            box-shadow: var(--shadow-sm);
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 18px;
+        }
+
+        .step-item {
+            padding: 14px 16px;
+            border-radius: var(--radius-md);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+        }
+
+        .step-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 24px;
+            height: 24px;
+            border-radius: 8px;
+            background: var(--primary-color);
+            color: #fff;
+            font-size: 12px;
+            font-weight: 800;
+            margin-bottom: 8px;
+        }
+
+        .step-item h4 {
+            font-size: 14px;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .step-item p {
+            font-size: 12.5px;
+            color: var(--text-secondary);
+        }
+
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 12px;
+            padding: 2px 6px;
+            border-radius: 7px;
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            color: var(--primary-color);
+        }
+
+        /* Language visibility */
+        body[data-lang="zh"] .lang-en { display: none !important; }
+        body[data-lang="en"] .lang-zh { display: none !important; }
+
+        /* Footer */
+        .footer {
+            margin-top: 28px;
+            padding: 20px 24px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            background: var(--surface-color);
+            border: 1px solid var(--separator-color);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-sm);
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+
+        .footer-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+
+        .footer-links {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .footer-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 13px;
+            border-radius: var(--radius-pill);
+            background: var(--surface-alt);
+            border: 1px solid var(--separator-color);
+            color: var(--text-primary);
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 600;
+            transition: background var(--transition), border-color var(--transition), color var(--transition);
+        }
+
+        .footer-link:hover {
+            background: var(--primary-soft);
+            border-color: rgba(10, 102, 255, 0.28);
+            color: var(--primary-color);
+        }
+
+        @media (max-width: 820px) {
+            .showcase, .features-grid, .steps-card { grid-template-columns: 1fr; }
+            .hero { padding: 32px 22px; }
+            .hero h1 { font-size: 29px; }
+            .header { flex-wrap: wrap; }
+        }
+    </style>
+</head>
+<body data-lang="zh">
+    <div class="container">
+        <!-- Sticky Glass Header -->
+        <header class="header">
+            <a class="brand" href="./">
+                <img class="brand-icon" src="icons/icon48.png" alt="EasyETA_HK" onerror="this.style.display='none'">
+                <span class="brand-title">EasyETA</span>
+                <span class="hk-badge">HK</span>
+            </a>
+            <div class="header-controls">
+                <a class="nav-link" href="#features">
+                    <span class="lang-zh">功能</span>
+                    <span class="lang-en">Features</span>
+                </a>
+                <a class="nav-link" href="privacy.html">
+                    <span class="lang-zh">隱私權</span>
+                    <span class="lang-en">Privacy</span>
+                </a>
+                <div class="lang-switch" role="group" aria-label="Language switch">
+                    <button type="button" class="lang-btn active" data-set-lang="zh">繁體中文</button>
+                    <button type="button" class="lang-btn" data-set-lang="en">English</button>
+                </div>
+                <button type="button" class="pill-btn" id="themeToggle" aria-label="Toggle dark mode">
+                    <span id="themeIcon">🌙</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Hero -->
+        <section class="hero">
+            <div class="hero-badge">
+                <span class="lang-zh">● v1.4.0 · 免費開源 Chrome 擴充功能</span>
+                <span class="lang-en">● v1.4.0 · Free & Open-Source Chrome Extension</span>
+            </div>
+            <h1 class="lang-zh">香港實時巴士港鐵助手<br>智能場景 · 扮工模式</h1>
+            <h1 class="lang-en">Smart Hong Kong Transit ETA<br>Right Inside Chrome</h1>
+            <p class="lang-zh">
+                專為香港上班族同通勤者設計。按時間、公司網絡、位置圍欄及天文台天氣自動切換路線，坐喺位睇準時間，到點先落樓上車，無廣告、無追蹤、100% 本地私隱。
+            </p>
+            <p class="lang-en">
+                Built for Hong Kong commuters on desktop and laptop. Automatically switch route lists by schedule, office/home network, district geofence, and HKO weather warnings — 100% local, zero ads, zero tracking.
+            </p>
+            <div class="cta-row">
+                <a class="btn-primary" href="https://github.com/ricehung29/EasyETA_HK" target="_blank" rel="noopener noreferrer">
+                    <span class="lang-zh">前往 GitHub 下載 / 睇原始碼</span>
+                    <span class="lang-en">View on GitHub</span>
+                </a>
+                <a class="btn-secondary" href="privacy.html">
+                    <span class="lang-zh">隱私權政策</span>
+                    <span class="lang-en">Privacy Policy</span>
+                </a>
+            </div>
+            <div class="op-strip">
+                <span class="op-chip kmb">KMB 九巴</span>
+                <span class="op-chip ctb">CTB 城巴</span>
+                <span class="op-chip gmb">GMB 專線小巴</span>
+                <span class="op-chip nlb">NLB 嶼巴</span>
+                <span class="op-chip mtr">MTR 港鐵 10 綫</span>
+                <span class="op-chip lrt">輕鐵 LRT</span>
+            </div>
+        </section>
+
+        <!-- Screenshots Showcase -->
+        <section class="showcase">
+            <div class="shot-card">
+                <div class="shot-frame">
+                    <img src="docs/images/preview-light.png" alt="EasyETA_HK Light Mode with Smart Scenes, Fastest Comparison, and Weather">
+                </div>
+                <div class="shot-caption">
+                    <span class="lang-zh">智能場景與天氣提示</span>
+                    <span class="lang-en">Smart Scenes & Weather</span>
+                </div>
+                <div class="shot-sub">
+                    <span class="lang-zh">多線最快比較・步行時間・轉乘估算</span>
+                    <span class="lang-en">Route comparison, walk time & transfers</span>
+                </div>
+            </div>
+            <div class="shot-card">
+                <div class="shot-frame">
+                    <img src="docs/images/preview-stealth.png" alt="EasyETA_HK 扮工模式 Stealth Mode">
+                </div>
+                <div class="shot-caption">
+                    <span class="lang-zh">扮工模式（Alt+Shift+S）</span>
+                    <span class="lang-en">Stealth Work Mode</span>
+                </div>
+                <div class="shot-sub">
+                    <span class="lang-zh">簡潔灰階筆記外觀・靜默微點提醒</span>
+                    <span class="lang-en">Minimal memo look & silent badge alerts</span>
+                </div>
+            </div>
+            <div class="shot-card">
+                <div class="shot-frame">
+                    <img src="docs/images/preview-dark.png" alt="EasyETA_HK Dark Mode">
+                </div>
+                <div class="shot-caption">
+                    <span class="lang-zh">深色模式 & 側邊欄</span>
+                    <span class="lang-en">Dark Mode & Side Panel</span>
+                </div>
+                <div class="shot-sub">
+                    <span class="lang-zh">碳灰柔和配色・可固定於側邊欄</span>
+                    <span class="lang-en">Neutral carbon-slate theme & fluid panel</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Features -->
+        <h2 class="section-heading" id="features">
+            <span class="lang-zh">主要功能</span>
+            <span class="lang-en">Key Features</span>
+        </h2>
+        <section class="features-grid">
+            <div class="feature-card">
+                <div class="feature-icon">⚡</div>
+                <h3><span class="lang-zh">智能場景自動切換</span><span class="lang-en">Smart Context Scenes</span></h3>
+                <p>
+                    <span class="lang-zh">按香港時間、公司／屋企網絡（IP／網段／ISP）、18 區位置圍欄及天文台天氣自動切換路線，並內置 5 套香港場景範本。</span>
+                    <span class="lang-en">Auto-switch route lists by HKT schedule, IP/subnet/ISP fingerprint, 18 HK district geofences, and HKO warnings — with 5 ready-made templates.</span>
+                </p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🕶️</div>
+                <h3><span class="lang-zh">扮工模式（Alt+Shift+S）</span><span class="lang-en">Stealth Mode (Alt+Shift+S)</span></h3>
+                <p>
+                    <span class="lang-zh">極簡灰階「筆記」外觀，可自訂標題與內置會議便條。開會分享畫面時自動靜默唔彈通知，網頁浮動條連按兩次 Esc 即隱藏。</span>
+                    <span class="lang-en">Monochrome notes disguise with custom title and editable scratchpad. Silences toast popups during screen sharing; double-Esc hides the floating pill.</span>
+                </p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🏃</div>
+                <h3><span class="lang-zh">步行時間與出發提示</span><span class="lang-en">Walk-Time & Leave-Now</span></h3>
+                <p>
+                    <span class="lang-zh">設定由座位行去車站需時，自動淡化趕唔切嘅班次，並於圖示同介面提示「而家出發」或「X 分鐘後出發」。</span>
+                    <span class="lang-en">Configure walk/lift minutes per stop or scene to dim uncatchable departures and show exact leave-now countdowns on the toolbar badge.</span>
+                </p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🏁</div>
+                <h3><span class="lang-zh">多線最快比較・九巴城巴聯營</span><span class="lang-en">Fastest Comparison & Joint Routes</span></h3>
+                <p>
+                    <span class="lang-zh">自動合併過海聯營線（如 101、111、170、960、968）兩間公司時間，並可將多條同方向路線組成最快班次比較卡。</span>
+                    <span class="lang-en">Merges alternating cross-harbour KMB & CTB departures automatically and lets you group interchangeable routes into one ranked card.</span>
+                </p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🌧️</div>
+                <h3><span class="lang-zh">天文台天氣提示</span><span class="lang-en">HKO Weather Integration</span></h3>
+                <p>
+                    <span class="lang-zh">直連香港天文台免費開放數據，落雨顯示帶遮提示；發出紅黑雨或三號風球以上時，可自動切換至有蓋總站或港鐵後備場景。</span>
+                    <span class="lang-en">Connects directly to free HKO Open Data for umbrella reminders and automatic backup scenes during Red/Black Rain or T3+ signals.</span>
+                </p>
+            </div>
+            <div class="feature-card">
+                <div class="feature-icon">🔒</div>
+                <h3><span class="lang-zh">100% 本地私隱優先</span><span class="lang-en">100% Local & Privacy-First</span></h3>
+                <p>
+                    <span class="lang-zh">零自家伺服器、零廣告、零追蹤。所有最愛、規則同筆記只存於你嘅 Chrome，直接向香港政府官方開放數據 API 查詢。</span>
+                    <span class="lang-en">No backend servers, no ads, no analytics. Everything stays locally in Chrome while querying official Hong Kong Open Data directly.</span>
+                </p>
+            </div>
+        </section>
+
+        <!-- Quick Tips -->
+        <h2 class="section-heading">
+            <span class="lang-zh">快速上手</span>
+            <span class="lang-en">Quick Start</span>
+        </h2>
+        <section class="steps-card">
+            <div class="step-item">
+                <div class="step-num">1</div>
+                <h4><span class="lang-zh">網址列輸入 <code>eta</code> 即查</span><span class="lang-en">Type <code>eta</code> in Address Bar</span></h4>
+                <p><span class="lang-zh">唔使開 Popup，按 <code>Ctrl/Cmd+L</code> 打 <code>eta</code> 加空格即刻睇到目前場景班次。</span><span class="lang-en">Press <code>Ctrl/Cmd+L</code>, type <code>eta</code> and a space for instant active-scene ETAs.</span></p>
+            </div>
+            <div class="step-item">
+                <div class="step-num">2</div>
+                <h4><span class="lang-zh">一鍵切換 <code>Alt+Shift+S</code></span><span class="lang-en">Toggle <code>Alt+Shift+S</code></span></h4>
+                <p><span class="lang-zh">隨時開關扮工模式，開會前即變簡約工作筆記，並停用系統通知彈窗。</span><span class="lang-en">Instantly switch between normal view and monochrome notes mode with silent alerts.</span></p>
+            </div>
+            <div class="step-item">
+                <div class="step-num">3</div>
+                <h4><span class="lang-zh">右鍵圖示固定側邊欄</span><span class="lang-en">Pin to Chrome Side Panel</span></h4>
+                <p><span class="lang-zh">右鍵工具列圖示選擇「開啟側邊欄」，一路做嘢一路睇住到站時間。</span><span class="lang-en">Right-click the toolbar icon → Open side panel to keep ETAs alongside your tabs.</span></p>
+            </div>
+        </section>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div class="footer-left">
+                <span>© Rice Hung 2026</span>
+                <span style="color: var(--text-tertiary); font-weight: 400;">· EasyETA_HK</span>
+            </div>
+            <div class="footer-links">
+                <a class="footer-link" href="privacy.html">
+                    <span class="lang-zh">隱私權政策</span>
+                    <span class="lang-en">Privacy Policy</span>
+                </a>
+                <a class="footer-link" href="https://github.com/ricehung29" target="_blank" rel="noopener noreferrer">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+                    </svg>
+                    GitHub · ricehung29
+                </a>
+                <a class="footer-link" href="https://github.com/ricehung29/EasyETA_HK" target="_blank" rel="noopener noreferrer">
+                    EasyETA_HK Repo
+                </a>
+            </div>
+        </footer>
+    </div>
+
+    <script>
+        (function () {
+            const body = document.body;
+            const themeBtn = document.getElementById('themeToggle');
+            const themeIcon = document.getElementById('themeIcon');
+
+            function setTheme(dark) {
+                body.classList.toggle('dark-mode', dark);
+                themeIcon.textContent = dark ? '☀️' : '🌙';
+            }
+
+            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            setTheme(prefersDark);
+
+            themeBtn.addEventListener('click', function () {
+                setTheme(!body.classList.contains('dark-mode'));
+            });
+
+            document.querySelectorAll('[data-set-lang]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    const lang = btn.dataset.setLang;
+                    body.setAttribute('data-lang', lang);
+                    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-HK';
+                    document.querySelectorAll('[data-set-lang]').forEach(function (b) {
+                        b.classList.toggle('active', b === btn);
+                    });
+                });
+            });
+        })();
+    </script>
+</body>
+</html>
