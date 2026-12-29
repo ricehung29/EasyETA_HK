@@ -1350,6 +1350,10 @@ class App {
                 <div class="list-content">
                     <div class="list-title">${I18n.t('settings.floating_widget')}</div>
                     <div class="list-subtitle">${I18n.t('settings.floating_widget_desc')}</div>
+                    <div style="margin-top:6px;display:flex;align-items:center;gap:8px;">
+                        <button type="button" class="btn-secondary" id="btn-show-floating-tab" style="padding:4px 10px;font-size:11px;border-radius:9999px;">${I18n.t('floating.show_this_tab')}</button>
+                        <span id="floating-tab-feedback" style="font-size:11px;color:var(--text-secondary);"></span>
+                    </div>
                 </div>
                 <select class="lang-select setting-select-compact" id="set-floating">
                     <option value="off">${I18n.t('floating.off')}</option>
@@ -1447,14 +1451,55 @@ class App {
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
 
+        const showFloatingBtn = $('btn-show-floating-tab');
+        const floatingFeedback = $('floating-tab-feedback');
+        if (showFloatingBtn) {
+            showFloatingBtn.addEventListener('click', async () => {
+                if (floatingFeedback) floatingFeedback.textContent = '';
+                try {
+                    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+                    if (!tab?.id || !tab.url || !/^https?:\/\//.test(tab.url)) {
+                        if (floatingFeedback) floatingFeedback.textContent = I18n.t('floating.restricted_tab');
+                        return;
+                    }
+                    await chrome.scripting.executeScript({
+                        target: { tabId: tab.id },
+                        func: () => { window.__easyEtaForceShow = true; }
+                    });
+                    await chrome.scripting.executeScript({
+                        target: { tabId: tab.id },
+                        files: ['content/floating-eta.js']
+                    });
+                    if (floatingFeedback) floatingFeedback.textContent = I18n.t('floating.shown_feedback');
+                } catch (_) {
+                    if (floatingFeedback) floatingFeedback.textContent = I18n.t('floating.restricted_tab');
+                }
+            });
+        }
+
         const floating = $('set-floating');
         floating.value = this.settings.floatingWidget?.mode || 'off';
         floating.addEventListener('change', async () => {
+            const OPTIONAL_ALL_SITES = ['http://*/*', 'https://*/*'];
+            let nextMode = floating.value;
+            if (nextMode !== 'off' && chrome.permissions?.contains && chrome.permissions?.request) {
+                let hasPerm = false;
+                try { hasPerm = await chrome.permissions.contains({ origins: OPTIONAL_ALL_SITES }); } catch (_) {}
+                if (!hasPerm) {
+                    try { hasPerm = await chrome.permissions.request({ origins: OPTIONAL_ALL_SITES }); } catch (_) {}
+                    if (!hasPerm) {
+                        nextMode = 'off';
+                        floating.value = 'off';
+                        if (floatingFeedback) floatingFeedback.textContent = I18n.t('floating.perm_denied');
+                    }
+                }
+            }
             this.settings = {
                 ...this.settings,
-                floatingWidget: { ...(this.settings.floatingWidget || {}), mode: floating.value }
+                floatingWidget: { ...(this.settings.floatingWidget || {}), mode: nextMode }
             };
             await Storage.saveSettings(this.settings);
+            chrome.runtime.sendMessage({ action: 'syncFloatingScript' }).catch(() => {});
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
 

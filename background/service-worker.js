@@ -427,6 +427,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             });
             return true;
 
+        case 'syncFloatingScript':
+            syncFloatingContentScript().then(registered => {
+                sendResponse({ success: true, registered });
+            }).catch(error => {
+                sendResponse({ success: false, error: error.message });
+            });
+            return true;
+
         case 'getSceneSnapshot':
             (async () => {
                 const cached = await Storage.get('sceneSnapshot');
@@ -830,6 +838,53 @@ async function refreshETA(stopId) {
     }
 }
 
+const FLOATING_CS_ID = 'easyeta-floating-eta';
+const OPTIONAL_ALL_SITES = ['http://*/*', 'https://*/*'];
+
+async function syncFloatingContentScript(settingsInput = null) {
+    if (!chrome.scripting?.registerContentScripts || !chrome.permissions?.contains) {
+        return false;
+    }
+    try {
+        const settings = settingsInput || await Storage.getSettings();
+        const mode = settings?.floatingWidget?.mode || 'off';
+        const hasPerm = await chrome.permissions.contains({ origins: OPTIONAL_ALL_SITES });
+        const existing = chrome.scripting.getRegisteredContentScripts
+            ? await chrome.scripting.getRegisteredContentScripts({ ids: [FLOATING_CS_ID] })
+            : [];
+        const isRegistered = existing.some(s => s.id === FLOATING_CS_ID);
+
+        if (mode !== 'off' && hasPerm) {
+            if (!isRegistered) {
+                await chrome.scripting.registerContentScripts([{
+                    id: FLOATING_CS_ID,
+                    matches: OPTIONAL_ALL_SITES,
+                    js: ['content/floating-eta.js'],
+                    runAt: 'document_idle'
+                }]);
+            }
+            return true;
+        } else if (isRegistered) {
+            await chrome.scripting.unregisterContentScripts({ ids: [FLOATING_CS_ID] });
+        }
+        return false;
+    } catch (error) {
+        console.error('Failed to sync floating content script:', error);
+        return false;
+    }
+}
+
+if (chrome.permissions?.onAdded) {
+    chrome.permissions.onAdded.addListener(() => {
+        syncFloatingContentScript().catch(() => {});
+    });
+}
+if (chrome.permissions?.onRemoved) {
+    chrome.permissions.onRemoved.addListener(() => {
+        syncFloatingContentScript().catch(() => {});
+    });
+}
+
 // Ensure alarm exists when service worker starts
 setupRuleChecking().catch(error => {
     console.error('Failed to setup rule checking:', error);
@@ -837,6 +892,10 @@ setupRuleChecking().catch(error => {
 
 syncSceneAndBadge().catch(error => {
     console.error('Failed to sync initial scene badge:', error);
+});
+
+syncFloatingContentScript().catch(error => {
+    console.error('Failed to sync floating content script:', error);
 });
 
 console.log('EasyETA_HK service worker loaded');

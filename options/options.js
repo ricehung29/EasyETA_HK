@@ -399,17 +399,70 @@ function setupSettings() {
         });
     }
 
-    // Webpage Floating Mini ETA Bar Controls
+    // Webpage Floating Mini ETA Bar Controls (activeTab by default, optional all-sites auto-show)
+    const OPTIONAL_ALL_SITES = ['http://*/*', 'https://*/*'];
     const floatingMode = document.getElementById('setting-floating-mode');
     const floatingThreshold = document.getElementById('setting-floating-threshold');
+    const floatingPermStatus = document.getElementById('floating-perm-status');
+    const floatingPermBtn = document.getElementById('floating-perm-btn');
+    const floatingPermFeedback = document.getElementById('floating-perm-feedback');
+
+    async function refreshFloatingPermUI() {
+        if (!floatingPermStatus || !floatingPermBtn || !chrome.permissions?.contains) return;
+        let hasPerm = false;
+        try {
+            hasPerm = await chrome.permissions.contains({ origins: OPTIONAL_ALL_SITES });
+        } catch (_) {}
+        floatingPermStatus.textContent = I18n.t(hasPerm ? 'floating.perm_auto' : 'floating.perm_ondemand');
+        floatingPermBtn.style.display = 'inline-flex';
+        floatingPermBtn.textContent = I18n.t(hasPerm ? 'floating.perm_revoke' : 'floating.perm_enable');
+        floatingPermBtn.dataset.granted = hasPerm ? '1' : '0';
+    }
+
+    if (floatingPermBtn) {
+        floatingPermBtn.addEventListener('click', async () => {
+            if (floatingPermFeedback) floatingPermFeedback.textContent = '';
+            const granted = floatingPermBtn.dataset.granted === '1';
+            try {
+                if (granted) {
+                    await chrome.permissions.remove({ origins: OPTIONAL_ALL_SITES });
+                } else {
+                    const ok = await chrome.permissions.request({ origins: OPTIONAL_ALL_SITES });
+                    if (!ok && floatingPermFeedback) {
+                        floatingPermFeedback.textContent = I18n.t('floating.perm_denied');
+                    }
+                }
+            } catch (_) {}
+            await refreshFloatingPermUI();
+            chrome.runtime.sendMessage({ action: 'syncFloatingScript' }).catch(() => {});
+        });
+    }
+
     if (floatingMode) {
         floatingMode.value = state.settings?.floatingWidget?.mode || 'off';
+        refreshFloatingPermUI();
         floatingMode.addEventListener('change', async () => {
+            if (floatingPermFeedback) floatingPermFeedback.textContent = '';
+            let nextMode = floatingMode.value;
+            if (nextMode !== 'off' && chrome.permissions?.contains && chrome.permissions?.request) {
+                let hasPerm = false;
+                try { hasPerm = await chrome.permissions.contains({ origins: OPTIONAL_ALL_SITES }); } catch (_) {}
+                if (!hasPerm) {
+                    try { hasPerm = await chrome.permissions.request({ origins: OPTIONAL_ALL_SITES }); } catch (_) {}
+                    if (!hasPerm) {
+                        nextMode = 'off';
+                        floatingMode.value = 'off';
+                        if (floatingPermFeedback) floatingPermFeedback.textContent = I18n.t('floating.perm_denied');
+                    }
+                }
+            }
             state.settings = {
                 ...state.settings,
-                floatingWidget: { ...(state.settings.floatingWidget || {}), mode: floatingMode.value }
+                floatingWidget: { ...(state.settings.floatingWidget || {}), mode: nextMode }
             };
             await Storage.saveSettings(state.settings);
+            await refreshFloatingPermUI();
+            chrome.runtime.sendMessage({ action: 'syncFloatingScript' }).catch(() => {});
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
     }

@@ -2,7 +2,13 @@
 // Shadow DOM frosted pill that discreetly shows active scene ETAs on webpages.
 
 (() => {
-    if (window.__easyEtaFloatingLoaded) return;
+    if (window.__easyEtaFloatingLoaded) {
+        if (window.__easyEtaForceShow && typeof window.__easyEtaShowNow === 'function') {
+            window.__easyEtaForceShow = false;
+            window.__easyEtaShowNow();
+        }
+        return;
+    }
     window.__easyEtaFloatingLoaded = true;
 
     const HOST_ID = 'easyeta-floating-host';
@@ -13,6 +19,8 @@
     let shadow = null;
     let expanded = false;
     let refreshTimer = null;
+    let forceShown = Boolean(window.__easyEtaForceShow);
+    window.__easyEtaForceShow = false;
 
     function isSnoozed() {
         try {
@@ -23,7 +31,12 @@
         }
     }
 
+    function clearSnooze() {
+        try { sessionStorage.removeItem(SNOOZE_KEY); } catch (_) {}
+    }
+
     function snoozeTab() {
+        forceShown = false;
         try {
             sessionStorage.setItem(SNOOZE_KEY, String(Date.now() + 60 * 60 * 1000));
         } catch (_) {}
@@ -31,6 +44,9 @@
     }
 
     function shouldDisplay(settings, snapshot) {
+        if (forceShown) {
+            return Boolean(snapshot && Array.isArray(snapshot.items) && snapshot.items.length > 0);
+        }
         if (isSnoozed()) return false;
         const mode = settings?.floatingWidget?.mode || 'off';
         if (mode === 'off') return false;
@@ -472,7 +488,7 @@
     async function requestSnapshotIfVisible() {
         if (document.visibilityState !== 'visible') return;
         const mode = currentSettings?.floatingWidget?.mode || 'off';
-        if (mode === 'off' || isSnoozed()) return;
+        if (!forceShown && (mode === 'off' || isSnoozed())) return;
         try {
             const res = await chrome.runtime.sendMessage({ action: 'getSceneSnapshot' });
             if (res?.success && res.snapshot) {
@@ -493,11 +509,20 @@
             if (sync.stealthMode !== undefined) currentSettings.stealthMode = sync.stealthMode;
             currentSnapshot = local.sceneSnapshot || null;
             render();
-            if ((currentSettings?.floatingWidget?.mode || 'off') !== 'off' && !currentSnapshot) {
+            if ((forceShown || (currentSettings?.floatingWidget?.mode || 'off') !== 'off') && !currentSnapshot) {
                 await requestSnapshotIfVisible();
             }
         } catch (_) {}
     }
+
+    window.__easyEtaShowNow = () => {
+        clearSnooze();
+        forceShown = true;
+        render();
+        if (!currentSnapshot) {
+            requestSnapshotIfVisible();
+        }
+    };
 
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area === 'local') {

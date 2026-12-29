@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_appName__",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "__MSG_appDesc__",
   "default_locale": "en",
   
@@ -32,7 +32,9 @@
     "alarms",
     "notifications",
     "sidePanel",
-    "geolocation"
+    "geolocation",
+    "activeTab",
+    "scripting"
   ],
 
   "host_permissions": [
@@ -44,6 +46,11 @@
     "https://api.ipify.org/*"
   ],
 
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+
   "commands": {
     "toggle-stealth": {
       "suggested_key": {
@@ -52,14 +59,6 @@
       "description": "Toggle Stealth Mode (扮工模式)"
     }
   },
-
-  "content_scripts": [
-    {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content/floating-eta.js"],
-      "run_at": "document_idle"
-    }
-  ],
 
   "options_page": "options/options.html",
 

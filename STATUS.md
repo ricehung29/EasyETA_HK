@@ -1,6 +1,6 @@
 # EasyETA_HK Development Status
 
-## Current Version: v1.4.0
+## Current Version: v1.4.1
 
 ## What's Working
 
@@ -85,7 +85,7 @@
 
 ```
 EasyETA_HK/
-├── manifest.json              # Chrome Manifest V3 (popup + side_panel + commands + content_scripts)
+├── manifest.json              # Chrome Manifest V3 (popup + side_panel + commands + activeTab + scripting)
 ├── popup/                     # Popup & Side Panel interface
 │   ├── popup.html
 │   ├── popup.css
