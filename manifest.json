@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "EasyETA_HK",
-  "version": "1.2.0",
-  "description": "Smart Hong Kong public transport ETA checker with advanced rule programming and notifications",
+  "name": "__MSG_appName__",
+  "version": "1.4.0",
+  "description": "__MSG_appDesc__",
   "default_locale": "en",
   
+  "omnibox": {
+    "keyword": "eta"
+  },
+
   "action": {
     "default_title": "EasyETA_HK - HK Bus Tracker",
     "default_popup": "popup/popup.html",
@@ -15,6 +19,10 @@
     }
   },
 
+  "side_panel": {
+    "default_path": "popup/popup.html"
+  },
+
   "background": {
     "service_worker": "background/service-worker.js"
   },
@@ -22,13 +30,35 @@
   "permissions": [
     "storage",
     "alarms",
-    "notifications"
+    "notifications",
+    "sidePanel",
+    "geolocation"
   ],
 
   "host_permissions": [
     "https://data.etabus.gov.hk/*",
     "https://data.etagmb.gov.hk/*",
-    "https://rt.data.gov.hk/*"
+    "https://rt.data.gov.hk/*",
+    "https://data.weather.gov.hk/*",
+    "https://ipwho.is/*",
+    "https://api.ipify.org/*"
+  ],
+
+  "commands": {
+    "toggle-stealth": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Toggle Stealth Mode (扮工模式)"
+    }
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/floating-eta.js"],
+      "run_at": "document_idle"
+    }
   ],
 
   "options_page": "options/options.html",

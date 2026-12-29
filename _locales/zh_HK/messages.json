@@ -4,7 +4,7 @@
     "description": "擴充功能名稱"
   },
   "appDesc": {
-    "message": "智能香港公共交通工具 ETA 查詢器，支援進階規則編程及通知",
+    "message": "香港實時巴士、小巴、港鐵及輕鐵到站助手，支援智能場景自動切換、扮工模式、步行時間計算與天文台天氣提示",
     "description": "擴充功能描述"
   },
   "searchPlaceholder": {
