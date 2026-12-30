@@ -477,7 +477,7 @@ const SceneEngine = {
         return { text, color, item: chosen, minutes, leaveInMinutes: leaveIn, leaveStatus: chosenEta.leaveStatus };
     },
 
-    formatHoverTooltip({ scene, matchedTriggers = [], items = [], stealthMode = false, lang = 'zh-HK', updatedTimeStr = '', weather = null, stealthTitle = '' }) {
+    formatHoverTooltip({ scene, matchedTriggers = [], items = [], stealthMode = false, lang = 'zh-HK', updatedTimeStr = '', weather = null, stealthTitle = '', stealthSkin = 'notes', badgeItem = null }) {
         const isZh = lang === 'zh-HK';
         const sceneName = scene?.name || (isZh ? '全部最愛' : 'All Favorites');
         const reasonLabels = {
@@ -492,12 +492,20 @@ const SceneEngine = {
             ? (stealthMode ? (isZh ? weather.stealthTextTc : weather.stealthTextEn) : (isZh ? weather.badgeTextTc : weather.badgeTextEn))
             : '';
 
+        const badgeFavId = badgeItem?.fav?.id || null;
+        const badgeRoute = badgeItem?.fav?.route || '';
+        const badgeMin = Number.isFinite(badgeItem?.catchableEtas?.[0]?.minutes)
+            ? (badgeItem.catchableEtas[0].minutes <= 0 ? (isZh ? '即將到站' : 'Now') : `${badgeItem.catchableEtas[0].minutes}m`)
+            : '';
+        const badgeTag = badgeRoute ? ` · [${badgeRoute}${badgeMin ? ` ${badgeMin}` : ''}]` : '';
+
         const lines = [];
         if (stealthMode) {
-            const head = stealthTitle || 'ETA';
-            lines.push(`${head} · ${sceneName}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` (${updatedTimeStr})` : ''}`);
+            const defaultHead = stealthSkin === 'excel' ? 'Q4_Summary.xlsx' : stealthSkin === 'teams' ? 'Project Sync' : 'ETA';
+            const head = stealthTitle || defaultHead;
+            lines.push(`${head}${badgeTag} · ${sceneName}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` (${updatedTimeStr})` : ''}`);
         } else {
-            lines.push(`EasyETA · ${sceneName}${reasonStr ? ` (${reasonStr})` : ''}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` · ${updatedTimeStr}` : ''}`);
+            lines.push(`EasyETA${badgeTag} · ${sceneName}${reasonStr ? ` (${reasonStr})` : ''}${weatherStr ? ` ${weatherStr}` : ''}${updatedTimeStr ? ` · ${updatedTimeStr}` : ''}`);
         }
 
         const maxRows = 5;
@@ -506,8 +514,9 @@ const SceneEngine = {
             const walk = entry.walkMinutes != null ? Number(entry.walkMinutes) : this.getWalkMinutes(fav, scene);
             const annotated = this.annotateWalkStatus(etas || [], walk);
             const label = fav.nickname || (isZh ? (fav.stopNameTc || fav.stopName || '') : (fav.stopName || fav.stopNameTc || ''));
+            const pinMark = badgeFavId && fav.id === badgeFavId ? (stealthMode ? '▸ ' : '★ ') : '';
             if (!annotated.length) {
-                lines.push(`${fav.route} ${label}: ${isZh ? '暫無班次' : 'No data'}`);
+                lines.push(`${pinMark}${fav.route} ${label}: ${isZh ? '暫無班次' : 'No data'}`);
                 return;
             }
             const minsText = annotated.slice(0, 3).map(e => {
@@ -518,7 +527,7 @@ const SceneEngine = {
                 return s;
             }).join(', ');
             const driftTxt = entry.driftMinutes >= 3 ? (isZh ? ` [延誤+${entry.driftMinutes}m]` : ` [+${entry.driftMinutes}m]`) : '';
-            lines.push(`${fav.route} ${label}: ${minsText}${driftTxt}`);
+            lines.push(`${pinMark}${fav.route} ${label}: ${minsText}${driftTxt}`);
         });
 
         if (!items.length) {

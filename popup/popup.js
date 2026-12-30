@@ -51,6 +51,7 @@ class App {
         this.bindSearch();
         this.bindHeader();
         this.bindStealthMemo();
+        this.bindStealthSkins();
         await I18n.init();
         await this.loadData();
         this.resolveActiveScene(true);
@@ -124,8 +125,29 @@ class App {
         });
     }
 
+    bindStealthSkins() {
+        const strip = $('stealth-skin-strip');
+        if (!strip) return;
+        strip.querySelectorAll('.skin-pill').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const skin = btn.dataset.skin || 'notes';
+                this.settings = { ...this.settings, stealthSkin: skin };
+                await Storage.saveSettings(this.settings);
+                this.applyStealthMode(this.effectiveStealth());
+                const sel = $('set-stealth-skin');
+                if (sel) sel.value = skin;
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            });
+        });
+    }
+
     effectiveStealth() {
         return Boolean(this.stealthMode || this.resolvedScene?.scene?.autoStealth);
+    }
+
+    _activeStealthSkin() {
+        const raw = this.settings?.stealthSkin || 'notes';
+        return (raw === 'excel' || raw === 'teams' || raw === 'notes') ? raw : 'notes';
     }
 
     resolveActiveScene(applyTab = false) {
@@ -210,7 +232,7 @@ class App {
     // ---------- chrome ----------
 
     applyTheme() {
-        chrome.storage.sync.get('theme', ({ theme }) => {
+        chrome.storage.sync.get('theme', ({ theme } = {}) => {
             document.body.classList.toggle('dark-mode', theme === 'dark');
         });
     }
@@ -230,31 +252,58 @@ class App {
 
     _stealthHeaderTitle() {
         const custom = String(this.settings?.stealthTitle || '').trim();
-        return custom || I18n.t('header.stealth_title');
+        if (custom) return custom;
+        const skin = this._activeStealthSkin();
+        if (skin === 'excel') return 'Q4_Transit_Budget.xlsx';
+        if (skin === 'teams') return 'Project Sync';
+        return I18n.t('header.stealth_title');
     }
 
     applyStealthMode(on) {
-        document.body.classList.toggle('stealth-mode', Boolean(on));
+        const active = Boolean(on);
+        const skin = this._activeStealthSkin();
+        document.body.classList.toggle('stealth-mode', active);
+        document.body.classList.remove('stealth-excel', 'stealth-teams', 'stealth-notes');
+        if (active) document.body.classList.add(`stealth-${skin}`);
+
         const btn = $('stealth-btn');
         if (btn) {
-            btn.classList.toggle('active', Boolean(on));
+            btn.classList.toggle('active', active);
             btn.title = I18n.t('stealth.tooltip');
         }
         const iconUse = $('stealth-icon-use');
         if (iconUse) {
-            iconUse.setAttribute('href', `../icons/sprite.svg#icon-${on ? 'eye' : 'eye-off'}`);
+            iconUse.setAttribute('href', `../icons/sprite.svg#icon-${active ? 'eye' : 'eye-off'}`);
         }
         if (this.view !== 'view-details') {
-            $('header-title').textContent = on ? this._stealthHeaderTitle() : 'EasyETA';
+            $('header-title').textContent = active ? this._stealthHeaderTitle() : 'EasyETA';
         }
+        const strip = $('stealth-skin-strip');
+        if (strip) {
+            strip.classList.toggle('hidden', !active);
+            strip.querySelectorAll('.skin-pill').forEach(p => {
+                p.classList.toggle('active', p.dataset.skin === skin);
+            });
+        }
+        const isExcel = active && skin === 'excel';
+        const isTeams = active && skin === 'teams';
+        $('excel-formula-bar')?.classList.toggle('hidden', !isExcel);
+        $('excel-col-headers')?.classList.toggle('hidden', !isExcel);
+        $('excel-sheet-tabs')?.classList.toggle('hidden', !isExcel);
+
         const memoBar = $('stealth-memo-bar');
         const memoInput = $('stealth-memo-input');
-        if (memoBar) memoBar.classList.toggle('hidden', !on);
-        if (memoInput) memoInput.placeholder = I18n.t('stealth.memo_ph');
+        if (memoBar) memoBar.classList.toggle('hidden', !active || isExcel);
+        if (memoInput) {
+            memoInput.placeholder = isTeams ? I18n.t('stealth.memo_teams_ph') : I18n.t('stealth.memo_ph');
+        }
         const toggle = $('set-stealth');
         if (toggle) toggle.checked = Boolean(this.stealthMode);
         this.renderSilentAlertBar();
-        if (this.view === 'view-home') this.renderSceneBar();
+        if (this.view === 'view-home') {
+            this.renderSceneBar();
+            this.renderBadgeBar();
+        }
     }
 
     renderSilentAlertBar() {
@@ -355,8 +404,126 @@ class App {
     async renderHome() {
         this.renderSceneBar();
         await this.renderFavTabs();
+        this.renderBadgeBar();
         await this.renderFavorites();
         this.renderRecent();
+    }
+
+    _resolveBadgeSelection() {
+        const scene = this.resolvedScene?.scene || null;
+        const favs = this._visibleFavorites();
+        if (!favs.length) return { mode: 'soonest', favId: '', item: null, minutes: null };
+
+        const raceGroup = this._activeRaceGroup();
+        const badgeScene = scene || {
+            badgeMode: this.settings.globalBadgeMode || 'soonest',
+            badgeFavId: this.settings.globalBadgeFavId || ''
+        };
+        const itemsWithEtas = favs.map(fav => ({
+            fav,
+            etas: this._getCachedFavEtas(fav.id) || [],
+            walkMinutes: SceneEngine.getWalkMinutes(fav, scene)
+        }));
+        const picked = SceneEngine.pickBadgeEta(badgeScene, itemsWithEtas, this.effectiveStealth(), {
+            raceFavIds: raceGroup?.favIds || [],
+            showLeaveCountdown: this.settings.showLeaveCountdown !== false
+        });
+        const selectVal = (badgeScene.badgeFavId && (!badgeScene.badgeMode || badgeScene.badgeMode === 'specific'))
+            ? badgeScene.badgeFavId
+            : (badgeScene.badgeMode || 'soonest');
+        return {
+            mode: badgeScene.badgeMode || 'soonest',
+            selectVal,
+            favId: picked.item?.fav?.id || badgeScene.badgeFavId || '',
+            item: picked.item || null,
+            minutes: picked.minutes
+        };
+    }
+
+    async _applyBadgeChoice(val) {
+        const isPreset = val === 'soonest' || val === 'first' || val === 'race';
+        const badgeMode = isPreset ? val : 'specific';
+        const badgeFavId = isPreset ? '' : val;
+        const scene = this.resolvedScene?.scene || null;
+
+        if (scene) {
+            const idx = this.folders.findIndex(f => f.id === scene.id);
+            if (idx >= 0) {
+                this.folders[idx] = { ...this.folders[idx], badgeMode, badgeFavId };
+                await Storage.saveFolders(this.folders);
+                this.resolveActiveScene(false);
+            }
+        } else {
+            this.settings = { ...this.settings, globalBadgeMode: badgeMode, globalBadgeFavId: badgeFavId };
+            await Storage.saveSettings(this.settings);
+        }
+        this.renderBadgeBar();
+        this._paintBadgePinStates();
+        chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+    }
+
+    _paintBadgePinStates() {
+        const sel = this._resolveBadgeSelection();
+        const pinnedId = sel.item?.fav?.id || sel.favId || '';
+        document.querySelectorAll('#favorites-list .fav-row').forEach(row => {
+            const isPinned = Boolean(pinnedId && row.dataset.id === pinnedId);
+            row.classList.toggle('is-badge-pinned', isPinned);
+            const pinBtn = row.querySelector('.fav-pin-btn');
+            if (pinBtn) {
+                pinBtn.classList.toggle('pinned', isPinned);
+                pinBtn.title = I18n.t(isPinned ? 'badge.pinned_tooltip' : 'badge.pin_tooltip');
+                pinBtn.textContent = isPinned ? '★' : '☆';
+            }
+        });
+    }
+
+    renderBadgeBar() {
+        const bar = $('badge-bar');
+        const favs = this._visibleFavorites();
+        if (!bar) return;
+        if (!favs.length || this.settings.toolbarBadge === false) {
+            bar.classList.add('hidden');
+            return;
+        }
+        const isZh = I18n.getLang() === 'zh-HK';
+        const sel = this._resolveBadgeSelection();
+        const shownFav = sel.item?.fav || favs.find(f => f.id === sel.favId) || favs[0];
+        const minTxt = Number.isFinite(sel.minutes)
+            ? (sel.minutes <= 0 ? (isZh ? '到站' : 'Now') : `${sel.minutes}m`)
+            : '–';
+
+        const fxText = $('excel-formula-text');
+        const fxCell = $('excel-cell-ref');
+        if (fxText && shownFav) {
+            const rowIdx = Math.max(1, favs.findIndex(f => f.id === shownFav.id) + 1);
+            if (fxCell) fxCell.textContent = `C${rowIdx}`;
+            fxText.textContent = `=ETA("${shownFav.route}", "${minTxt}")`;
+        }
+
+        const options = [
+            `<option value="soonest">${escapeHtml(I18n.t('badge.auto_soonest'))}</option>`,
+            `<option value="first">${escapeHtml(I18n.t('badge.auto_first'))}</option>`,
+            `<option value="race">${escapeHtml(I18n.t('badge.auto_race'))}</option>`
+        ].concat(favs.map(f => {
+            const name = f.nickname || (isZh ? (f.stopNameTc || f.stopName || '') : (f.stopName || f.stopNameTc || ''));
+            return `<option value="${escapeHtml(f.id)}">${escapeHtml(`${f.route} · ${name}`.slice(0, 26))}</option>`;
+        }));
+
+        bar.classList.remove('hidden');
+        bar.innerHTML = `
+            <div class="badge-bar-info">
+                <span class="badge-bar-dot"></span>
+                <span>${escapeHtml(I18n.t('badge.showing_label'))}:</span>
+                <span class="badge-bar-current">${escapeHtml(shownFav ? `${shownFav.route} · ${minTxt}` : '–')}</span>
+            </div>
+            <select id="badge-route-select" class="badge-bar-select">${options.join('')}</select>
+        `;
+        const selectEl = $('badge-route-select');
+        if (selectEl) {
+            selectEl.value = sel.selectVal;
+            if (selectEl.value !== sel.selectVal) selectEl.value = 'soonest';
+            selectEl.addEventListener('change', () => this._applyBadgeChoice(selectEl.value));
+        }
     }
 
     renderSceneBar() {
@@ -590,6 +757,9 @@ class App {
 
         const scene = this.resolvedScene?.scene || null;
         const showWalk = this.settings.showLeaveCountdown !== false;
+        const etaCount = Math.max(1, Math.min(3, Number(this.settings.popupEtaCount) || 3));
+        const badgeSel = this._resolveBadgeSelection();
+        const pinnedId = badgeSel.item?.fav?.id || badgeSel.favId || '';
 
         list.innerHTML = favs.map(fav => {
             const destText = localized(fav.dest_tc, fav.dest_en) || fav.dest || '';
@@ -602,17 +772,26 @@ class App {
             const walk = showWalk ? SceneEngine.getWalkMinutes(fav, scene) : 0;
             const annotated = cached ? SceneEngine.annotateWalkStatus(cached, walk) : null;
             const metaHtml = annotated ? this._buildFavMetaHtml(fav, annotated, this.favEtaCache.get(fav.id)?.driftMinutes || 0) : '';
+            const isPinned = Boolean(pinnedId && fav.id === pinnedId);
             return `
-            <div class="list-item fav-row" data-id="${escapeHtml(fav.id)}">
+            <div class="list-item fav-row ${isPinned ? 'is-badge-pinned' : ''}" data-id="${escapeHtml(fav.id)}">
                 <div class="route-badge ${escapeHtml(fav.provider)}">${escapeHtml(fav.route)}</div>
                 <div class="list-content">
                     <div class="list-title">${escapeHtml(title)}</div>
                     <div class="list-subtitle">${escapeHtml(subtitle)}</div>
                     <div class="fav-meta-slot" data-meta-for="${escapeHtml(fav.id)}">${metaHtml}</div>
                 </div>
-                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${annotated ? etaChips(annotated) : etaSkeletonChips(2)}</div>
+                <div class="eta-chips" data-eta-for="${escapeHtml(fav.id)}">${annotated ? etaChips(annotated, etaCount) : etaSkeletonChips(Math.min(2, etaCount))}</div>
+                <button type="button" class="fav-pin-btn ${isPinned ? 'pinned' : ''}" data-pin-id="${escapeHtml(fav.id)}" title="${escapeHtml(I18n.t(isPinned ? 'badge.pinned_tooltip' : 'badge.pin_tooltip'))}">${isPinned ? '★' : '☆'}</button>
             </div>`;
         }).join('');
+
+        list.querySelectorAll('.fav-pin-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this._applyBadgeChoice(btn.dataset.pinId);
+            });
+        });
 
         list.querySelectorAll('.fav-row').forEach(row => {
             row.addEventListener('click', () => {
@@ -632,6 +811,7 @@ class App {
         const scene = this.resolvedScene?.scene || null;
         const showWalk = this.settings.showLeaveCountdown !== false;
         const mergeJoint = this.settings.mergeJointRoutes !== false;
+        const etaCount = Math.max(1, Math.min(3, Number(this.settings.popupEtaCount) || 3));
         const nowTs = Date.now();
 
         await Promise.all(favs.map(async fav => {
@@ -653,12 +833,14 @@ class App {
             this.favEtaCache.set(fav.id, { etas, driftMinutes: driftInfo.driftMinutes, fetchedAt: nowTs });
             if (seq !== this.homeSeq || this.view !== 'view-home') return;
             const slot = list.querySelector(`[data-eta-for="${CSS.escape(fav.id)}"]`);
-            if (slot) slot.innerHTML = etaChips(etas);
+            if (slot) slot.innerHTML = etaChips(etas, etaCount);
             const metaSlot = list.querySelector(`[data-meta-for="${CSS.escape(fav.id)}"]`);
             if (metaSlot) metaSlot.innerHTML = this._buildFavMetaHtml(fav, etas, driftInfo.driftMinutes);
         }));
         if (seq === this.homeSeq) {
             this.renderRaceCard();
+            this.renderBadgeBar();
+            this._paintBadgePinStates();
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         }
     }
@@ -1313,6 +1495,28 @@ class App {
             </div>
             <div class="list-item">
                 <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.stealth_skin')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.stealth_skin_desc')}</div>
+                </div>
+                <select class="lang-select setting-select-compact" id="set-stealth-skin">
+                    <option value="excel">${I18n.t('stealth.skin_excel')}</option>
+                    <option value="teams">${I18n.t('stealth.skin_teams')}</option>
+                    <option value="notes">${I18n.t('stealth.skin_notes')}</option>
+                </select>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
+                    <div class="list-title">${I18n.t('settings.popup_eta_count')}</div>
+                    <div class="list-subtitle">${I18n.t('settings.popup_eta_count_desc')}</div>
+                </div>
+                <select class="lang-select setting-select-compact" id="set-popup-eta-count" style="max-width:72px;">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                </select>
+            </div>
+            <div class="list-item">
+                <div class="list-content">
                     <div class="list-title">${I18n.t('settings.silent_alerts')}</div>
                     <div class="list-subtitle">${I18n.t('settings.silent_alerts_desc')}</div>
                 </div>
@@ -1411,6 +1615,28 @@ class App {
             chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
         });
 
+        const stealthSkinEl = $('set-stealth-skin');
+        if (stealthSkinEl) {
+            stealthSkinEl.value = this._activeStealthSkin();
+            stealthSkinEl.addEventListener('change', async () => {
+                this.settings = { ...this.settings, stealthSkin: stealthSkinEl.value };
+                await Storage.saveSettings(this.settings);
+                this.applyStealthMode(this.effectiveStealth());
+                chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+            });
+        }
+
+        const etaCountEl = $('set-popup-eta-count');
+        if (etaCountEl) {
+            etaCountEl.value = String(Math.max(1, Math.min(3, Number(this.settings.popupEtaCount) || 3)));
+            etaCountEl.addEventListener('change', async () => {
+                const count = Math.max(1, Math.min(3, Number(etaCountEl.value) || 3));
+                this.settings = { ...this.settings, popupEtaCount: count };
+                await Storage.saveSettings(this.settings);
+                if (this.view === 'view-home') this.renderFavorites();
+            });
+        }
+
         const silentAlerts = $('set-silent-alerts');
         silentAlerts.checked = this.settings.silentAlertsInStealth !== false;
         silentAlerts.addEventListener('change', async () => {
@@ -1504,7 +1730,7 @@ class App {
         });
 
         const dark = $('set-dark');
-        chrome.storage.sync.get('theme', ({ theme }) => { dark.checked = theme === 'dark'; });
+        chrome.storage.sync.get('theme', ({ theme } = {}) => { dark.checked = theme === 'dark'; });
         dark.addEventListener('change', () => {
             document.body.classList.toggle('dark-mode', dark.checked);
             chrome.storage.sync.set({ theme: dark.checked ? 'dark' : 'light' });
@@ -1575,12 +1801,13 @@ function escapeHtml(text) {
         .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 }
 
-// Up to three minute-chips; "–" when the operator has nothing scheduled.
-function etaChips(etas) {
+// Up to maxCount (1–3) minute-chips; "–" when the operator has nothing scheduled.
+function etaChips(etas, maxCount = 3) {
     if (!etas || !etas.length) return '<span class="eta-chip muted">–</span>';
+    const limit = Math.max(1, Math.min(3, Number(maxCount) || 3));
     const isZh = I18n.getLang() === 'zh-HK';
     const hasMixedOps = new Set(etas.map(e => e._op).filter(Boolean)).size > 1;
-    return etas.slice(0, 3).map(e => {
+    return etas.slice(0, limit).map(e => {
         const miss = e.catchable === false;
         const cls = miss ? 'miss' : e.minutes <= 0 ? 'now' : e.minutes <= 5 ? 'soon' : '';
         const label = e.minutes <= 0 ? I18n.t('details.arriving') : `${e.minutes}`;

@@ -29,14 +29,36 @@
         <main class="main-content">
             <!-- HOME -->
             <section id="view-home" class="view active">
+                <div id="stealth-skin-strip" class="stealth-skin-strip hidden">
+                    <button type="button" class="skin-pill" data-skin="excel">Excel</button>
+                    <button type="button" class="skin-pill" data-skin="teams">Teams</button>
+                    <button type="button" class="skin-pill" data-skin="notes">Notes</button>
+                </div>
+                <div id="excel-formula-bar" class="excel-formula-bar hidden">
+                    <span class="fx-cell" id="excel-cell-ref">A1</span>
+                    <span class="fx-icon">fx</span>
+                    <span class="fx-text" id="excel-formula-text">=ETA("–")</span>
+                </div>
                 <div id="stealth-memo-bar" class="stealth-memo-bar hidden">
-                    <textarea id="stealth-memo-input" class="stealth-memo-input" rows="3" placeholder="Meeting notes / TODOs..."></textarea>
+                    <textarea id="stealth-memo-input" class="stealth-memo-input" rows="2" placeholder="Meeting notes / TODOs..."></textarea>
                 </div>
                 <div id="silent-alert-bar" class="silent-alert-bar hidden"></div>
                 <div id="scene-bar" class="scene-bar hidden"></div>
+                <div id="badge-bar" class="badge-bar hidden"></div>
                 <div id="fav-tabs" class="tab-group"></div>
                 <div id="race-card" class="race-card hidden"></div>
+                <div id="excel-col-headers" class="excel-col-headers hidden">
+                    <span class="xl-idx"></span>
+                    <span class="xl-col-a">A</span>
+                    <span class="xl-col-b">B</span>
+                    <span class="xl-col-c">C</span>
+                </div>
                 <div id="favorites-list" class="section-group"></div>
+                <div id="excel-sheet-tabs" class="excel-sheet-tabs hidden">
+                    <span class="xl-tab active">Sheet1</span>
+                    <span class="xl-tab">Summary</span>
+                    <span class="xl-tab">Data</span>
+                </div>
                 <div class="section-title" data-section="recent">
                     <span data-i18n="home.recent">Recent Searches</span>
                     <span class="expand-icon"><svg class="icon icon-xs" viewBox="0 0 24 24"><use href="../icons/sprite.svg#icon-arrow-down"/></svg></span>

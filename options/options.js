@@ -483,6 +483,26 @@ function setupSettings() {
     document.getElementById('sceneTemplatesBtn')?.addEventListener('click', openTemplatesModal);
     document.getElementById('manageRaceGroupsBtn')?.addEventListener('click', openRaceGroupsModal);
 
+    // v1.5.0 Stealth skin & ETA count controls
+    const stealthSkinSel = document.getElementById('setting-stealth-skin');
+    if (stealthSkinSel) {
+        stealthSkinSel.value = state.settings?.stealthSkin || 'notes';
+        stealthSkinSel.addEventListener('change', async () => {
+            state.settings = { ...state.settings, stealthSkin: stealthSkinSel.value };
+            await Storage.saveSettings(state.settings);
+            chrome.runtime.sendMessage({ action: 'syncSceneBadge' }).catch(() => {});
+        });
+    }
+    const popupEtaCountSel = document.getElementById('setting-popup-eta-count');
+    if (popupEtaCountSel) {
+        popupEtaCountSel.value = String(state.settings?.popupEtaCount || 3);
+        popupEtaCountSel.addEventListener('change', async () => {
+            const count = Math.max(1, Math.min(3, Number(popupEtaCountSel.value) || 3));
+            state.settings = { ...state.settings, popupEtaCount: count };
+            await Storage.saveSettings(state.settings);
+        });
+    }
+
     // v1.4.0 Settings controls
     const stealthTitleInput = document.getElementById('setting-stealth-title');
     if (stealthTitleInput) {

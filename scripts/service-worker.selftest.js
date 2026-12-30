@@ -168,7 +168,9 @@ assert.doesNotMatch(swCode, /rule\.conditions && rule\.conditions\.length/);
     fakeStorage.settings.stealthMode = true;
     await ctx.syncSceneAndBadge();
     assert.strictEqual(badgeState.color, '#475569');
-    assert.ok(badgeState.title.startsWith('ETA · 公司放工'));
+    assert.ok(badgeState.title.startsWith('ETA · [968 '), `unexpected stealth title: ${badgeState.title}`);
+    assert.ok(badgeState.title.includes('公司放工'), `missing scene name: ${badgeState.title}`);
+    assert.ok(badgeState.title.includes('▸ 968'), `missing badge pin marker: ${badgeState.title}`);
 
     // Non-manual notification during Stealth Mode is suppressed (silent dot on badge!)
     const prevNotifCount = notifications.length;

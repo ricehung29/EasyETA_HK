@@ -1,6 +1,6 @@
 # EasyETA_HK Development Status
 
-## Current Version: v1.4.1
+## Current Version: v1.5.0
 
 ## What's Working
 

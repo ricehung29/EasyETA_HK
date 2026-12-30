@@ -4,7 +4,7 @@ A fast, privacy-first Chrome extension for Hong Kong real-time public transport 
 
 - **Product Website**: https://ricehung29.github.io/EasyETA_HK/
 - **Privacy Policy**: https://ricehung29.github.io/EasyETA_HK/privacy.html
-- **Latest Version**: `v1.4.1` (Manifest V3)
+- **Latest Version**: `v1.5.0` (Manifest V3)
 
 <p align="center">
   <img src="docs/images/preview-light.png" alt="EasyETA_HK Light Mode" width="260">

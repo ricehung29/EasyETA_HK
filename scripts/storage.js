@@ -357,12 +357,16 @@ const Storage = {
             theme: 'light',
             language: 'en',
             stealthMode: false,
+            stealthSkin: 'notes', // 'excel' | 'teams' | 'notes'
             stealthTitle: '',
             silentAlertsInStealth: true,
             showLeaveCountdown: true,
             mergeJointRoutes: true,
             weatherEnabled: true,
             toolbarBadge: true,
+            popupEtaCount: 3, // 1 | 2 | 3
+            globalBadgeMode: 'soonest', // 'soonest' | 'first' | 'race' | 'specific'
+            globalBadgeFavId: '',
             floatingWidget: {
                 mode: 'off', // 'off' | 'approaching' | 'active_scene' | 'always'
                 thresholdMinutes: 8,

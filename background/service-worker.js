@@ -663,15 +663,31 @@ async function syncSceneAndBadge(options = {}) {
         }))
     };
 
+    const badgeScene = resolved.scene
+        ? resolved.scene
+        : {
+            badgeMode: settings.globalBadgeMode || 'soonest',
+            badgeFavId: settings.globalBadgeFavId || ''
+        };
+    const badge = itemsWithEtas.length > 0
+        ? SceneEngine.pickBadgeEta(badgeScene, itemsWithEtas, effectiveStealth, {
+            raceFavIds: activeRaceGroup?.favIds || [],
+            showLeaveCountdown: settings.showLeaveCountdown !== false,
+            silentAlertDot: hasRecentSilentAlert && effectiveStealth
+        })
+        : { text: '', color: '#475569', item: null, minutes: null, leaveInMinutes: null };
+
+    snapshot.badgeFavId = badge.item?.fav?.id || null;
+    snapshot.badgeRoute = badge.item?.fav?.route || '';
+    snapshot.badgeProvider = badge.item?.fav?.provider || '';
+    snapshot.badgeStopName = badge.item?.fav?.nickname || badge.item?.fav?.stopNameTc || badge.item?.fav?.stopName || '';
+    snapshot.badgeMinutes = badge.minutes;
+    snapshot.badgeText = badge.text;
+
     await Storage.set('sceneSnapshot', snapshot);
 
     if (chrome.action) {
         if (settings.toolbarBadge !== false && itemsWithEtas.length > 0) {
-            const badge = SceneEngine.pickBadgeEta(resolved.scene, itemsWithEtas, effectiveStealth, {
-                raceFavIds: activeRaceGroup?.favIds || [],
-                showLeaveCountdown: settings.showLeaveCountdown !== false,
-                silentAlertDot: hasRecentSilentAlert && effectiveStealth
-            });
             await chrome.action.setBadgeText({ text: badge.text });
             if (badge.text) {
                 await chrome.action.setBadgeBackgroundColor({ color: badge.color });
@@ -688,7 +704,9 @@ async function syncSceneAndBadge(options = {}) {
                     lang: settings.language || 'zh-HK',
                     updatedTimeStr,
                     weather,
-                    stealthTitle: settings.stealthTitle || ''
+                    stealthTitle: settings.stealthTitle || '',
+                    stealthSkin: settings.stealthSkin || 'notes',
+                    badgeItem: badge.item || null
                 });
                 await chrome.action.setTitle({ title });
             }
